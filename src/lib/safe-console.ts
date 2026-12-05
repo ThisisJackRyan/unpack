@@ -31,10 +31,15 @@
 //   ones, or a name that isn't a plain name, becomes
 //   { redacted: "Function" };
 // - text, by redactLogText: an error dump, a database message that can
-//   echo a row, or an error line ("TypeError: ...") whose message isn't
-//   one of FIXED_ERROR_MESSAGES becomes REDACTED_TEXT, and a URL, an
-//   email, an IP, or a token-shaped value inside other text becomes
-//   REDACTED_PART.
+//   echo a row, or an error line ("TypeError: ...", also labeled:
+//   "createReading: TypeError: ...", "Uncaught TypeError: ...") whose
+//   message isn't one of FIXED_ERROR_MESSAGES becomes REDACTED_TEXT, and
+//   a URL, an email, an IP, or a token-shaped value inside other text
+//   becomes REDACTED_PART;
+// - when the format string (the first argument, or assert's second) has
+//   a "%" and becomes REDACTED_TEXT, every other string argument too:
+//   they were its values ("createReading: TypeError: %s"), and Node
+//   prints them after it once its specifiers are gone.
 // Other arguments (numbers, booleans, plain functions) are passed through.
 //
 // It never throws: a getter or proxy trap that throws, or a toString that
@@ -122,12 +127,30 @@ const DATABASE_MESSAGE_PATTERNS = [
   /\b(relation|column|function|type|role|database|schema|constraint|operator|index|sequence) "[^"]*" (does not exist|already exists)\b/i,
 ];
 
-// "SomeError: message" (or "Error [CODE]: message") at a line start: what
-// String(error) and a stack's first line look like. Kept only when the
-// message is exactly one of FIXED_ERROR_MESSAGES (safe-error-fields.ts);
-// any other message redacts the whole text, however plain it looks: a
-// name, a title, or a reading's sentence is letters and commas too.
-const ERROR_LINE = /^\s*[A-Za-z]*(Error|Exception)(\s\[[\w-]+\])?: (.*)$/gm;
+// An error line: "SomeError: message" (or "Error [CODE]: message"),
+// what String(error) and a stack's first line look like, anywhere in a
+// line, so a labeled one counts too ("createReading: TypeError: ...",
+// "Uncaught TypeError: ...", "[createReading] RangeError: ...",
+// "createReading failed: TypeError: ..."). ERROR_MARK finds the error
+// class and its ": "; a line holding one is kept only when the whole line
+// is KEPT_ERROR_LINE: an optional "Uncaught ", an optional label that is a
+// plain code name, the class, and a message that is exactly
+// one of FIXED_ERROR_MESSAGES (safe-error-fields.ts). Anything else
+// redacts the whole text, however plain it looks: a name, a title, or a
+// reading's sentence is letters and commas too, and so is a label with a
+// space in it, or text after an allowed message.
+//
+// ERROR_MARK starts only where a run of letters starts, so it reads each
+// run once (no quadratic backtracking on a long word).
+const ERROR_MARK = /(?<![A-Za-z])[A-Za-z]*(?:Error|Exception)(?:\s\[[\w-]+\])?: /;
+// A label kept in front of an allowed message: a code name such as
+// createReading or questions.generate. A lowercase start, letters, "_"
+// and "." only, so not a capitalized name ("Maya"), and never digits (a
+// Clerk id, a token). Bounded, and it must end in ": ", so it can't
+// trade characters with the class after it.
+const KEPT_ERROR_LINE = /^\s*(?:Uncaught )?(?:[a-z][A-Za-z_.]{0,79}: )?[A-Za-z]*(?:Error|Exception)(?:\s\[[\w-]+\])?: (.*)$/;
+// What ends a line for the rules above (as $ does under the m flag).
+const LINE_BREAK = /\r\n|[\n\r\u2028\u2029]/;
 
 // Parts of other text that are data: replaced, the rest kept.
 const PART_PATTERNS = [
@@ -156,8 +179,11 @@ const PART_PATTERNS = [
 ];
 
 function hasUnlistedErrorLine(text: string): boolean {
-  for (const match of text.matchAll(ERROR_LINE)) {
-    if (!FIXED_ERROR_MESSAGES.has(match[3])) return true;
+  if (!ERROR_MARK.test(text)) return false;
+  for (const line of text.split(LINE_BREAK)) {
+    if (!ERROR_MARK.test(line)) continue;
+    const message = KEPT_ERROR_LINE.exec(line)?.[1];
+    if (message === undefined || !FIXED_ERROR_MESSAGES.has(message)) return true;
   }
   return false;
 }
@@ -341,8 +367,14 @@ export function sanitizeLogArg(value: unknown): unknown {
   }
 }
 
-export function sanitizeLogArgs(args: unknown[]): unknown[] {
-  return args.map(sanitizeLogArg);
+// formatIndex: where the format string is (1 for console.assert).
+export function sanitizeLogArgs(args: unknown[], formatIndex = 0): unknown[] {
+  const out = args.map(sanitizeLogArg);
+  const format = args[formatIndex];
+  if (typeof format === "string" && format.includes("%") && out[formatIndex] === REDACTED_TEXT) {
+    return out.map((arg, i) => (i > formatIndex && typeof arg === "string" ? REDACTED_TEXT : arg));
+  }
+  return out;
 }
 
 // Wraps the console's methods once (a second call changes nothing).
@@ -357,7 +389,7 @@ export function installSafeConsole(target: Console = console): boolean {
     const wrapped = function (this: unknown, ...args: unknown[]) {
       const self = this ?? target;
       try {
-        return call.apply(self, sanitizeLogArgs(args));
+        return call.apply(self, sanitizeLogArgs(args, method === "assert" ? 1 : 0));
       } catch {
         // Formatting threw (a toString that throws, under %s): a fixed
         // line instead, so the log call itself never throws.
