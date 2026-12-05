@@ -1,6 +1,10 @@
 "use server";
 
+import { after } from "next/server";
 import { redirect, unstable_rethrow } from "next/navigation";
+import { isQuestionWritingConfigured } from "@/lib/ai/client";
+import { effectiveGradeLevel, type GradeLevel } from "@/lib/grade-levels";
+import { claimSharedGeneration, writeClaimedSharedSet } from "@/lib/shared-generation-db";
 import { getClassForTeacher } from "@/lib/classes";
 import { guardCreate, readingSaveFailedState } from "@/lib/create-guard";
 import { fetchArticle } from "@/lib/fetch-article";
@@ -12,6 +16,7 @@ import {
   getReadingForTeacher,
   insertReading,
   saveReadingEdit,
+  type ReadingDraft,
 } from "@/lib/readings";
 import { safeErrorFields, type SafeErrorFields } from "@/lib/safe-error-fields";
 import { logStripFallback } from "@/lib/strip-fallback-log";
@@ -39,11 +44,19 @@ export async function createReading(
   formData: FormData,
 ): Promise<ReadingFormState> {
   const input = readingFormInput(formData);
+  // Who and which class, for the background write below.
+  const owned: { current: { teacherId: string; classGrade: GradeLevel } | null } = { current: null };
   const result = await guardCreate(
     (preWrite) =>
       createTeacherReadingWith(classId, input, preWrite, {
         requireTeacher: getOrCreateTeacher,
-        ownsClass: async (id, teacherId) => !!(await getClassForTeacher(id, teacherId)),
+        // The flow bounds this with withDeadline, as before; it also notes
+        // the class grade for the background write.
+        ownsClass: (id, teacherId) =>
+          getClassForTeacher(id, teacherId).then((found) => {
+            if (found) owned.current = { teacherId, classGrade: found.gradeLevel };
+            return !!found;
+          }),
         recordLinkFetch: (teacherId) => recordLinkFetchAttempt(teacherId),
         linkLimitedMessage: async (teacherId) =>
           withRetryAt(LINK_FETCH_LIMITED_MESSAGE, await linkFetchRetryAt(teacherId), await requestRetryClock()),
@@ -61,11 +74,49 @@ export async function createReading(
   );
   if ("state" in result) return result.state;
 
-  // "Create & generate": the reading page starts writing the shared set
-  // with the same action as its Generate button (same checks and limits).
-  // A per-student reading has no set to write, so it just saves.
+  // "Create & generate": the shared set starts writing right away, after
+  // this action answers (see startBackgroundSet), so the reading page
+  // opens with "Writing questions…" and fills in by itself. A per-student
+  // reading has no set to write, so it just saves.
   const generate = formData.get("then") === "generate" && result.draft.questionMode === "shared";
-  redirect(`/teacher/classes/${classId}/readings/${result.readingId}${generate ? `?${GENERATE_FLAG}=1` : ""}`);
+  const owner = owned.current;
+  const flag = generate && owner ? await startBackgroundSet(classId, result.readingId, result.draft, owner) : generate;
+  redirect(`/teacher/classes/${classId}/readings/${result.readingId}${flag ? `?${GENERATE_FLAG}=1` : ""}`);
+}
+
+// Claims the new reading's set write and counts it against the question
+// limit before answering (fast), so the reading page already shows the
+// write as running; the model call runs in after(), past the response.
+// Returns true when the page should start the write itself instead, the
+// way it did before (its Generate action has every message): question
+// writing isn't set up, or the claim couldn't be made. At the question
+// limit the claim stores "rate_limited" and the page says so.
+async function startBackgroundSet(
+  classId: string,
+  readingId: string,
+  draft: ReadingDraft,
+  owner: { teacherId: string; classGrade: GradeLevel },
+): Promise<boolean> {
+  if (!isQuestionWritingConfigured()) return true;
+  const ref = { classId, readingId, teacherId: owner.teacherId };
+  let start: Awaited<ReturnType<typeof claimSharedGeneration>>;
+  try {
+    start = await claimSharedGeneration(ref, true);
+  } catch (error) {
+    console.error("createReading: claimSharedGeneration failed", { ...safeErrorFields(error), readingId });
+    return true;
+  }
+  if (start.status === "rate_limited") return false;
+  if (start.status !== "claimed") return true;
+  const { token } = start;
+  after(() =>
+    writeClaimedSharedSet(ref, token, {
+      bodyText: draft.bodyText,
+      gradeLevel: effectiveGradeLevel(draft.gradeLevel, owner.classGrade),
+      questionCount: draft.questionCount,
+    }),
+  );
+  return false;
 }
 
 export async function updateReading(

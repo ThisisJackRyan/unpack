@@ -15,6 +15,7 @@ import {
   NOTE_DRAFT_PREFIX,
   noteDraftKey,
   pruneDrafts,
+  restoreDrafts,
   saveDraft,
   saveNoteDraft,
   withDrafts,
@@ -177,7 +178,7 @@ describe("note drafts", () => {
     assert.match(source, /pruneDrafts\(storage\);\n    const saved = loadNoteDraft\(storage,/);
     assert.match(source, /saveNoteDraft\(browserDraftStorage\(\)/);
     assert.match(source, /if \(!next\.error\) clearNoteDraft\(/);
-    const page = readFileSync(new URL("../app/c/r/[readingId]/page.tsx", import.meta.url), "utf8");
+    const page = readFileSync(new URL("../app/c/r/[readingId]/questions/page.tsx", import.meta.url), "utf8");
     assert.match(page, /keepNote=\{stage\.kind === "out_of_tries" \|\| stage\.kind === "check_limit"\}/);
   });
 });
@@ -274,6 +275,56 @@ describe("draft expiry", () => {
 
   it("both forms prune before they restore", () => {
     const form = readFileSync(new URL("../components/answer-form.tsx", import.meta.url), "utf8");
-    assert.match(form, /pruneDrafts\(storage\);\n    clearDrafts\(storage, owner, tryNumber\);/);
+    // The answer form restores through restoreDrafts, which prunes first.
+    assert.match(form, /restoreDrafts\(/);
+    const lib = readFileSync(new URL("./answer-drafts.ts", import.meta.url), "utf8");
+    const restore = lib.slice(lib.indexOf("export function restoreDrafts("));
+    assert.ok(restore.indexOf("pruneDrafts(") < restore.indexOf("loadDrafts("));
+  });
+});
+
+// The two-page reading: answers typed on the questions page (page 2) must
+// all be there after "Reread the passage" (page 1) and back.
+describe("draft round trip between the questions page and the passage", () => {
+  const T0 = Date.UTC(2026, 11, 5, 12);
+
+  it("saves on page 2, survives page 1, and restores on page 2", () => {
+    const storage = memoryStorage();
+    const ids = [Q1, Q2];
+    // Page 2 opens on try 1: nothing saved yet.
+    assert.deepEqual(restoreDrafts(storage, scope(1), ids, T0), {});
+    // The student types (saveDraft on every change).
+    saveDraft(storage, scope(1), Q1, "The fox was hungry", T0 + 1_000);
+    saveDraft(storage, scope(1), Q2, "Because it was cold", T0 + 2_000);
+    saveDraft(storage, scope(1), Q2, "Because it was cold outside", T0 + 3_000);
+    // Page 1 (the passage) touches no draft: the form unmounts, storage
+    // stays. Page 2 mounts again a few minutes later.
+    const restored = restoreDrafts(storage, scope(1), ids, T0 + 5 * 60_000);
+    assert.deepEqual(restored, { [Q1]: "The fox was hungry", [Q2]: "Because it was cold outside" });
+    // And over the page's prefill (the last try's answers).
+    assert.deepEqual(withDrafts({ [Q1]: "", [Q2]: "" }, restored, ids), restored);
+    // Many round trips lose nothing.
+    for (let i = 0; i < 5; i++) assert.deepEqual(restoreDrafts(storage, scope(1), ids, T0 + 6 * 60_000 + i), restored);
+  });
+
+  it("keeps drafts per student and per try across the round trip", () => {
+    const storage = memoryStorage();
+    saveDraft(storage, scope(2), Q1, "mine", T0);
+    saveDraft(storage, scope(2, OTHER), Q1, "theirs", T0);
+    // A stale try-1 draft of mine goes (that check saved); the other
+    // student's draft stays theirs.
+    saveDraft(storage, scope(1), Q1, "old", T0);
+    assert.deepEqual(restoreDrafts(storage, scope(2), [Q1], T0 + 1), { [Q1]: "mine" });
+    assert.equal(storage.map.has(draftKey(scope(1), Q1)), false);
+    assert.deepEqual(restoreDrafts(storage, scope(2, OTHER), [Q1], T0 + 2), { [Q1]: "theirs" });
+  });
+
+  it("the passage pages never clear drafts, and the form restores through restoreDrafts", () => {
+    for (const page of ["../app/c/r/[readingId]/page.tsx", "../app/learn/r/[readingId]/page.tsx", "../components/reading-passage.tsx"]) {
+      const source = readFileSync(new URL(page, import.meta.url), "utf8");
+      assert.doesNotMatch(source, /ClearAnswerDrafts|clearDrafts|clearNoteDraft/, page);
+    }
+    const form = readFileSync(new URL("../components/answer-form.tsx", import.meta.url), "utf8");
+    assert.match(form, /restoreDrafts\(browserDraftStorage\(\), \{ mode, readingId, ownerId, tryNumber \}, ids\)/);
   });
 });

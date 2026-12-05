@@ -20,6 +20,7 @@ import {
 import {
   deleteSharedQuestion,
   publishReading,
+  saveClaimedQuestionSet,
   saveQuestionSet,
   updateSharedQuestion,
 } from "./shared-questions-db";
@@ -33,10 +34,13 @@ const REF: ReadingRef = {
 const Q = "00000000-0000-4000-8000-0000000000q1";
 const FP = { bodyMd5: "abc", gradeLevel: "4" as const, questionCount: 3 };
 const PROMPTS = ["A?", "B?", "C?"];
+const TOKEN = "00000000-0000-4000-8000-0000000000k1";
 
 const ALL_WRITES: [string, Statement[]][] = [
   ["generate", writeSetStatements(REF, FP, PROMPTS, "generate")],
   ["replace", writeSetStatements(REF, FP, PROMPTS, "replace")],
+  ["generate (claimed)", writeSetStatements(REF, FP, PROMPTS, "generate", TOKEN)],
+  ["replace (claimed)", writeSetStatements(REF, FP, PROMPTS, "replace", TOKEN)],
   ["update", updateQuestionStatements(REF, Q, "New?")],
   ["delete", deleteQuestionStatements(REF, Q)],
   ["publish", publishStatements(REF)],
@@ -72,7 +76,7 @@ describe("publish lock", () => {
   it("never puts ids or text in the SQL", () => {
     for (const [, statements] of ALL_WRITES) {
       for (const s of statements) {
-        for (const value of [REF.readingId, REF.teacherId, Q, "New?", "A?"]) {
+        for (const value of [REF.readingId, REF.teacherId, Q, "New?", "A?", TOKEN]) {
           assert.equal(s.text.includes(value), false);
         }
       }
@@ -125,6 +129,58 @@ describe("writeSetStatements", () => {
     assert.match(insert.text, /coalesce\(r\.grade_level, c\.grade_level\) = \$6::grade_level/);
     assert.match(insert.text, /\$9::int = \$4::int/);
     assert.deepEqual(insert.params.slice(3), [3, "abc", "4", [1, 2, 3], PROMPTS, 3]);
+  });
+});
+
+describe("writeSetStatements with the claim token (Generate, Regenerate all, the background write)", () => {
+  it("without a token, nothing checks the claim", () => {
+    for (const st of writeSetStatements(REF, FP, PROMPTS, "replace")) {
+      assert.doesNotMatch(st.text, /questions_claim_token/);
+    }
+  });
+
+  it("replace: the delete and the insert both need the reading to still hold the token", () => {
+    const [, del, insert] = writeSetStatements(REF, FP, PROMPTS, "replace", TOKEN);
+    assert.match(del.text, /r\.questions_claim_token = \$7::uuid/);
+    assert.deepEqual(del.params, [REF.readingId, REF.classId, REF.teacherId, 3, "abc", "4", TOKEN]);
+    assert.match(insert.text, /r\.questions_claim_token = \$10::uuid/);
+    assert.deepEqual(insert.params.slice(3), [3, "abc", "4", [1, 2, 3], PROMPTS, 3, TOKEN]);
+  });
+
+  it("generate: the insert needs the token too", () => {
+    const [, insert] = writeSetStatements(REF, FP, PROMPTS, "generate", TOKEN);
+    assert.match(insert.text, /r\.questions_claim_token = \$10::uuid/);
+    assert.equal(insert.params[9], TOKEN);
+  });
+
+  it("a Regenerate all whose claim was taken over replaces nothing", async () => {
+    // A reading row with an old set, whose claim another write now holds
+    // (it took over a stale claim). The fake applies the token checks the
+    // way Postgres would.
+    let claim = "someone-else";
+    let set = ["Old 1?", "Old 2?", "Old 3?"];
+    const executor = async (statements: Statement[]) => {
+      const out: Record<string, unknown>[][] = [[{ id: REF.readingId }]];
+      for (const st of statements.slice(1)) {
+        const token = st.params[st.params.length - 1];
+        const holds = !/questions_claim_token/.test(st.text) || token === claim;
+        if (/^delete/.test(st.text)) {
+          if (holds) set = [];
+          out.push([]);
+        } else {
+          const ok = holds && set.length === 0;
+          if (ok) set = [...(st.params[7] as string[])];
+          out.push(ok ? set.map((_, i) => ({ id: i })) : []);
+        }
+      }
+      return out;
+    };
+    assert.equal(await saveClaimedQuestionSet(REF, FP, PROMPTS, "replace", TOKEN, executor), false);
+    assert.deepEqual(set, ["Old 1?", "Old 2?", "Old 3?"], "the old set stays");
+    // Still holding it: replaced.
+    claim = TOKEN;
+    assert.equal(await saveClaimedQuestionSet(REF, FP, PROMPTS, "replace", TOKEN, executor), true);
+    assert.deepEqual(set, PROMPTS);
   });
 });
 

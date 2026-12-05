@@ -93,7 +93,14 @@ export type SelfQuestionStore = {
   rateLimitedUntil?(accountId: string): Promise<Date | null>;
   // False when the claim was lost (taken over after going stale).
   commit(accountId: string, readingId: string, token: string, prompts: string[]): Promise<boolean>;
+  // Where generation stands, for ensureSelfQuestionsWith (see there).
+  generationState?(accountId: string, readingId: string): Promise<SelfGenerationState>;
 };
+
+// The reading's claim ("live", "stale" past CLAIM_STALE_SECONDS, or none)
+// and whether its last write failed (slot_released_at is set: only a
+// failed write's release sets it, and the next claim clears it).
+export type SelfGenerationState = { claim: "live" | "stale" | null; failed: boolean };
 
 export type SelfQuestionWriter = (context: SelfReadingContext) => Promise<string[]>;
 
@@ -196,6 +203,53 @@ export async function getOrCreateSelfQuestionsWith(
     if ((error as { code?: unknown } | null)?.code !== "23505") throw error;
   }
   return readyOrPending(store, accountId, readingId);
+}
+
+// The two-page flow's entry for a self-learner, as
+// ensureStudentQuestionsWith is for a student (see there): the saved set,
+// "pending" while a live claim writes it, "failed" after a failed write
+// until Try again (`retry`), else a write started here through the usual
+// claim, so a kick after create, page 1's kick and page 2's poll make one
+// claim, one counted question generation, and one model call between them.
+// A stale claim is taken over by that claim.
+export type SelfEnsureResult = SelfQuestionsResult | { status: "failed" };
+
+export async function ensureSelfQuestionsWith(
+  accountId: string,
+  readingId: string,
+  deps: SelfQuestionDeps,
+  options: { retry?: boolean } = {},
+): Promise<SelfEnsureResult> {
+  const { store } = deps;
+  if (store.generationState) {
+    if (!(await store.loadContext(accountId, readingId))) return { status: "not_found" };
+    const cached = await store.readQuestions(accountId, readingId);
+    if (cached.length > 0) return { status: "ready", questions: cached };
+    const state = await store.generationState(accountId, readingId);
+    if (state.claim === "live") return { status: "pending", retryAfterMs: PENDING_RETRY_AFTER_MS };
+    if (state.claim === null && state.failed && !options.retry) return { status: "failed" };
+  }
+  return getOrCreateSelfQuestionsWith(accountId, readingId, deps);
+}
+
+// $1 account, $2 reading, $3 stale seconds.
+export function selfGenerationStateStatement(accountId: string, readingId: string): Statement {
+  return {
+    text: `select
+  case
+    when questions_claim_token is null then null
+    when questions_claimed_at < now() - make_interval(secs => $3::int) then 'stale'
+    else 'live'
+  end as claim,
+  slot_released_at is not null as failed
+from self_readings where id = $2::uuid and account_id = $1::uuid`,
+    params: [accountId, readingId, CLAIM_STALE_SECONDS],
+  };
+}
+
+export function selfGenerationStateFromRow(row: Record<string, unknown> | undefined): SelfGenerationState {
+  const claim = row?.claim;
+  return { claim: claim === "live" || claim === "stale" ? claim : null, failed: row?.failed === true };
 }
 
 // What the reading page shows (the student view kinds, so the page reuses
@@ -417,6 +471,10 @@ export function postgresSelfQuestionStore(execute: StatementExecutor): SelfQuest
     async commit(accountId, readingId, token, prompts) {
       const rows = await one(selfCommitStatement(accountId, readingId, token, prompts));
       return rows.length === prompts.length;
+    },
+    async generationState(accountId, readingId) {
+      const [row] = await one(selfGenerationStateStatement(accountId, readingId));
+      return selfGenerationStateFromRow(row);
     },
   };
 }

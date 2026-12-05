@@ -86,10 +86,10 @@ describe("pass celebration", () => {
 
   it("shows on a pass for students (not a teacher's accept) and self-learners", () => {
     assert.match(
-      read("../app/c/r/[readingId]/page.tsx"),
+      read("../app/c/r/[readingId]/questions/page.tsx"),
       /\{!stage\.byTeacher && <PassCelebration tryNumber=\{stage\.attempt\?\.tryNumber\} readingId=\{readingId\} \/>\}/,
     );
-    assert.match(read("../app/learn/r/[readingId]/page.tsx"), /<PassCelebration tryNumber=\{stage\.attempt\?\.tryNumber\} readingId=\{readingId\} \/>/);
+    assert.match(read("../app/learn/r/[readingId]/questions/page.tsx"), /<PassCelebration tryNumber=\{stage\.attempt\?\.tryNumber\} readingId=\{readingId\} \/>/);
   });
 });
 

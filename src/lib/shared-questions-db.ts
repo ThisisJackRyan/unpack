@@ -53,6 +53,20 @@ export async function saveQuestionSet(
   return insertedCount(results) === prompts.length;
 }
 
+// saveQuestionSet for a write that holds the reading's claim
+// (shared-generation.ts): saves nothing once the claim was taken over.
+export async function saveClaimedQuestionSet(
+  ref: ReadingRef,
+  fingerprint: QuestionFingerprint,
+  prompts: string[],
+  mode: "generate" | "replace",
+  claimToken: string,
+  execute: StatementExecutor = neonExecutor,
+): Promise<boolean> {
+  const results = await execute(writeSetStatements(ref, fingerprint, prompts, mode, claimToken));
+  return insertedCount(results) === prompts.length;
+}
+
 export async function updateSharedQuestion(
   ref: ReadingRef,
   questionId: string,

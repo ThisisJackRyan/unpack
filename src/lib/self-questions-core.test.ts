@@ -7,6 +7,9 @@ import { toolReply } from "./ai/test-fixtures";
 import type { Statement } from "./link-rate-limit";
 import { QUESTION_GENERATION_LIMIT, QUESTION_GENERATION_WINDOW_MINUTES } from "./question-rate-limit";
 import {
+  ensureSelfQuestionsWith,
+  selfGenerationStateFromRow,
+  selfGenerationStateStatement,
   getOrCreateSelfQuestionsWith,
   postgresSelfQuestionStore,
   selfClaimOutcome,
@@ -38,6 +41,9 @@ function fakeStore(options: { limit?: number; slotFree?: boolean } = {}) {
     writes: 0,
     released: false,
     releases: 0,
+    // The held claim is older than CLAIM_STALE_SECONDS (a stopped
+    // function's): a new claim may take it.
+    stale: false,
     limit: options.limit ?? QUESTION_GENERATION_LIMIT,
   };
   const store: SelfQuestionStore = {
@@ -53,11 +59,12 @@ function fakeStore(options: { limit?: number; slotFree?: boolean } = {}) {
       await tick();
       if (accountId !== ACCOUNT) return "not_found";
       if (state.questions.length > 0) return "ready";
-      if (state.token) return "pending";
+      if (state.token && !state.stale) return "pending";
       if (state.released && options.slotFree === false) return "limit_reached";
       if (state.generations >= state.limit) return "rate_limited";
       state.generations++;
       state.token = token;
+      state.stale = false;
       state.released = false;
       return "claimed";
     },
@@ -71,6 +78,10 @@ function fakeStore(options: { limit?: number; slotFree?: boolean } = {}) {
     },
     async allowanceState() {
       return { used: 5, remaining: 0, nextFreeAt: new Date("2026-10-30T09:00:00Z") };
+    },
+    async generationState() {
+      await tick();
+      return { claim: state.token ? (state.stale ? "stale" : "live") : null, failed: state.released };
     },
     async commit(_a, _r, token, prompts) {
       await tick();
@@ -365,5 +376,79 @@ describe("selfQuestionWriter", () => {
     assert.equal(reports.length, 1);
     assert.equal(reports[0].outcome, "ok");
     assert.equal(reports[0].attempts, 1);
+  });
+});
+
+// The two-page flow's kicks (the create action's after(), page 1's
+// after(), page 2's poll, Try again) over the same claim.
+describe("ensureSelfQuestionsWith (the background kick)", () => {
+  const writer = (state: { writes: number }, delayMs = 10) => async () => {
+    state.writes++;
+    await new Promise((r) => setTimeout(r, delayMs));
+    return PROMPTS;
+  };
+
+  it("concurrent kicks make one claim, one counted generation, one model call", async () => {
+    const { store, state } = fakeStore();
+    const write = writer(state);
+    const results = await Promise.all([
+      ensureSelfQuestionsWith(ACCOUNT, READING, { store, write, newToken }),
+      ensureSelfQuestionsWith(ACCOUNT, READING, { store, write, newToken }),
+      ensureSelfQuestionsWith(ACCOUNT, READING, { store, write, newToken }),
+    ]);
+    assert.equal(state.writes, 1);
+    assert.equal(state.generations, 1, "the question limit counts it once");
+    assert.ok(results.some((r) => r.status === "ready"));
+    assert.ok(results.every((r) => r.status === "ready" || r.status === "pending"));
+  });
+
+  it("a live claim is pending; a stale one is retaken", async () => {
+    const { store, state } = fakeStore();
+    state.token = "crashed";
+    const write = writer(state);
+    assert.deepEqual(await ensureSelfQuestionsWith(ACCOUNT, READING, { store, write, newToken }), {
+      status: "pending",
+      retryAfterMs: 2_000,
+    });
+    assert.equal(state.writes, 0);
+    state.stale = true;
+    const retaken = await ensureSelfQuestionsWith(ACCOUNT, READING, { store, write, newToken });
+    assert.equal(retaken.status, "ready");
+    assert.equal(state.writes, 1);
+  });
+
+  it("records a failure: kicks say failed without writing, Try again writes", async () => {
+    const { store, state } = fakeStore();
+    const failing = async (): Promise<string[]> => {
+      throw new QuestionWriterError("timeout", "deadline");
+    };
+    assert.deepEqual(await ensureSelfQuestionsWith(ACCOUNT, READING, { store, write: failing, newToken }), {
+      status: "error",
+      kind: "timeout",
+    });
+    assert.equal(state.released, true);
+    const write = writer(state);
+    assert.deepEqual(await ensureSelfQuestionsWith(ACCOUNT, READING, { store, write, newToken }), { status: "failed" });
+    assert.equal(state.writes, 0);
+    assert.equal(state.generations, 1, "no second generation counted");
+    const retry = await ensureSelfQuestionsWith(ACCOUNT, READING, { store, write, newToken }, { retry: true });
+    assert.equal(retry.status, "ready");
+    assert.equal(state.writes, 1);
+    assert.equal(state.generations, 2);
+  });
+
+  it("another account's reading is not_found", async () => {
+    const { store, state } = fakeStore();
+    assert.deepEqual(await ensureSelfQuestionsWith(OTHER, READING, { store, write: writer(state), newToken }), { status: "not_found" });
+    assert.equal(state.generations, 0);
+  });
+
+  it("reads the claim and the failure from the reading row", () => {
+    const st = selfGenerationStateStatement(ACCOUNT, READING);
+    assert.deepEqual(st.params, [ACCOUNT, READING, CLAIM_STALE_SECONDS]);
+    assert.match(st.text, /from self_readings where id = \$2::uuid and account_id = \$1::uuid/);
+    assert.match(st.text, /slot_released_at is not null as failed/);
+    assert.deepEqual(selfGenerationStateFromRow({ claim: "stale", failed: false }), { claim: "stale", failed: false });
+    assert.deepEqual(selfGenerationStateFromRow(undefined), { claim: null, failed: false });
   });
 });

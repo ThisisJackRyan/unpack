@@ -74,38 +74,46 @@ export type QuestionFingerprint = {
 // Saves a freshly written set. "generate" only saves when the set is
 // empty; "replace" (regenerate all) deletes the old set first, in the same
 // transaction. Applied when the insert returns exactly prompts.length rows.
+// With `claimToken` (a write that holds the reading's claim, see
+// shared-generation.ts), both statements also need the reading to still
+// hold that token, so a write whose claim went stale and was taken over
+// saves nothing (and, for "replace", deletes nothing).
 export function writeSetStatements(
   ref: ReadingRef,
   fingerprint: QuestionFingerprint,
   prompts: string[],
   mode: "generate" | "replace",
+  claimToken?: string,
 ): Statement[] {
-  const matches = `exists (
+  const matches = (tokenParam: number) => `exists (
   select 1 from readings r join classes c on c.id = r.class_id
   where ${OWNED} and r.status = 'draft' and r.question_mode = 'shared'
     and r.question_count = $4::int
     and md5(r.body_text) = $5::text
-    and coalesce(r.grade_level, c.grade_level) = $6::grade_level
+    and coalesce(r.grade_level, c.grade_level) = $6::grade_level${
+      claimToken === undefined ? "" : `\n    and r.questions_claim_token = $${tokenParam}::uuid`
+    }
 )`;
   const fp = [
     fingerprint.questionCount,
     fingerprint.bodyMd5,
     fingerprint.gradeLevel,
   ];
+  const token = claimToken === undefined ? [] : [claimToken];
   const statements: Statement[] = [lockDraftStatement(ref)];
   if (mode === "replace") {
     statements.push({
       text: `delete from questions
 where reading_id = $1::uuid and student_id is null
-  and ${matches}`,
-      params: [...refParams(ref), ...fp],
+  and ${matches(7)}`,
+      params: [...refParams(ref), ...fp, ...token],
     });
   }
   statements.push({
     text: `insert into questions (reading_id, student_id, position, prompt)
 select $1::uuid, null, p.position, p.prompt
 from unnest($7::int[], $8::text[]) as p(position, prompt)
-where ${matches}
+where ${matches(10)}
   and $9::int = $4::int
   and not exists (
     select 1 from questions where reading_id = $1::uuid and student_id is null
@@ -117,6 +125,7 @@ returning id`,
       prompts.map((_, i) => i + 1),
       prompts,
       prompts.length,
+      ...token,
     ],
   });
   return statements;

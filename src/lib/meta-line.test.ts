@@ -56,8 +56,9 @@ describe("meta line", () => {
   // commas or a "·" read out as text.
   it("every reading meta line uses MetaLine", () => {
     for (const path of [
-      "../app/c/r/[readingId]/page.tsx",
-      "../app/learn/r/[readingId]/page.tsx",
+      "../app/c/r/[readingId]/questions/page.tsx",
+      "../app/learn/r/[readingId]/questions/page.tsx",
+      "../components/reading-passage.tsx",
       "../app/teacher/classes/[id]/readings/[readingId]/page.tsx",
       "../app/teacher/classes/[id]/readings/[readingId]/questions-panel.tsx",
       "../app/learn/history-list.tsx",
