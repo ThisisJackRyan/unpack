@@ -28,12 +28,16 @@ import {
 } from "./self-allowance";
 import { historyItems, historyStatement, parseSelfResult, type HistoryItem, type SelfReadingResult } from "./self-history";
 import {
+  ensureSelfQuestionsWith,
   getOrCreateSelfQuestionsWith,
   postgresSelfQuestionStore,
   selfQuestionWriter,
+  type SelfEnsureResult,
+  type SelfQuestionDeps,
   type SelfQuestionWriter,
   type SelfQuestionsResult,
 } from "./self-questions-core";
+import type { StudentQuestion } from "./student-questions-core";
 import { submitAnswersWith, type EffortChecker, type SubmitResult } from "./submit-answers-core";
 import { elapsedMs, monotonicNow, questionsGenerateReporter, type Clock } from "./timing-log";
 import type { AnswerEntry } from "./validate-answers";
@@ -133,8 +137,35 @@ export async function getOrCreateSelfQuestions(
   options: SelfOptions = {},
 ): Promise<SelfQuestionsResult> {
   if (!isUuid(readingId)) return { status: "not_found" };
+  return getOrCreateSelfQuestionsWith(accountId, readingId, selfDeps(readingId, options));
+}
+
+// The two-page flow's entry (see ensureSelfQuestionsWith): the create
+// action and page 1 kick it in after(), page 2's poll asks it, and Try
+// again passes retry.
+export async function ensureSelfQuestions(
+  accountId: string,
+  readingId: string,
+  options: SelfOptions & { retry?: boolean } = {},
+): Promise<SelfEnsureResult> {
+  if (!isUuid(readingId)) return { status: "not_found" };
+  return ensureSelfQuestionsWith(accountId, readingId, selfDeps(readingId, options), { retry: options.retry });
+}
+
+// The reading's saved set, or none: a read only, for page 2's first
+// render.
+export async function readSelfQuestions(
+  accountId: string,
+  readingId: string,
+  execute: StatementExecutor = neonExecutor,
+): Promise<StudentQuestion[]> {
+  if (!isUuid(readingId)) return [];
+  return postgresSelfQuestionStore(execute).readQuestions(accountId, readingId);
+}
+
+function selfDeps(readingId: string, options: SelfOptions): SelfQuestionDeps {
   const write = options.write ?? modelWriter(readingId);
-  return getOrCreateSelfQuestionsWith(accountId, readingId, {
+  return {
     store: postgresSelfQuestionStore(options.execute ?? neonExecutor),
     write: (context) => {
       options.onWrite?.();
@@ -143,7 +174,7 @@ export async function getOrCreateSelfQuestions(
     newToken: randomUUID,
     configured: options.write ? true : isQuestionWritingConfigured(),
     onErrorFields: (fields) => logModelError("getOrCreateSelfQuestions: write failed", { ...fields, readingId }),
-  });
+  };
 }
 
 // getOrCreateSelfQuestions for the reading page, with what the

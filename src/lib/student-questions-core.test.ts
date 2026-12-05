@@ -5,6 +5,9 @@ import {
   claimOutcome,
   claimStatements,
   commitStatements,
+  ensureStudentQuestionsWith,
+  generationStateFromRow,
+  generationStateStatement,
   getOrCreateStudentQuestionsWith,
   releaseStatement,
   STUDENT_GENERATION_CALL_LIMIT,
@@ -101,6 +104,14 @@ function fakeStore(options: { published?: boolean; inClass?: boolean; count?: nu
       if (refundCall && (calls.get(key(r, s)) ?? []).includes(c.claimedAt)) {
         givenBack.set(key(r, s), (givenBack.get(key(r, s)) ?? 0) + 1);
       }
+    },
+    async generationState(r, s) {
+      await tick();
+      const c = claims.get(key(r, s));
+      return {
+        claim: !c ? null : c.status === "done" ? "done" : now - c.claimedAt > CLAIM_STALE_SECONDS ? "stale" : "live",
+        hasCalls: (calls.get(key(r, s))?.length ?? 0) > 0,
+      };
     },
     async commit(r, s, token, prompts) {
       await tick();
@@ -708,5 +719,155 @@ describe("student question statements", () => {
     assert.match(done.text, /claim_token = \$3::uuid and status = 'pending'/);
     assert.match(insert.text, /claim_token = \$3::uuid and status = 'done'/);
     assert.deepEqual(insert.params.slice(3), [[1, 2], ["A?", "B?"]]);
+  });
+});
+
+// The two-page flow's background kick (page 1's after(), page 2's poll,
+// Try again): ensureStudentQuestionsWith over the same claim.
+describe("ensureStudentQuestionsWith (the background kick)", () => {
+  const key = `${READING}:${STUDENT}`;
+
+  it("two concurrent kicks for the same student and reading make one generation", async () => {
+    const { store, calls } = fakeStore();
+    const writer = fakeWriter(["A?", "B?", "C?"], 10);
+    const deps = { store, write: writer.write, newToken };
+    // Page 1's after() and page 2's first poll, at the same moment.
+    const [kick, poll] = await Promise.all([
+      ensureStudentQuestionsWith(READING, STUDENT, deps),
+      ensureStudentQuestionsWith(READING, STUDENT, deps),
+    ]);
+    assert.equal(writer.calls(), 1);
+    assert.equal(calls.get(key)?.length, 1, "one model call recorded against the throttle");
+    const statuses = [kick.status, poll.status].sort();
+    assert.ok(statuses.includes("ready"), statuses.join());
+    assert.ok(statuses.every((s) => s === "ready" || s === "pending"), statuses.join());
+    // The loser's next poll sees the set.
+    const again = await ensureStudentQuestionsWith(READING, STUDENT, deps);
+    assert.equal(again.status, "ready");
+    assert.equal(writer.calls(), 1);
+  });
+
+  it("20 concurrent kicks still make one generation", async () => {
+    const { store } = fakeStore();
+    const writer = fakeWriter(["A?", "B?", "C?"], 10);
+    const deps = { store, write: writer.write, newToken };
+    await Promise.all(Array.from({ length: 20 }, () => ensureStudentQuestionsWith(READING, STUDENT, deps)));
+    assert.equal(writer.calls(), 1);
+  });
+
+  it("a live claim answers pending without calling the model", async () => {
+    const { store, claims } = fakeStore();
+    claims.set(key, { token: "other", status: "pending", claimedAt: 0 });
+    const writer = fakeWriter();
+    const result = await ensureStudentQuestionsWith(READING, STUDENT, { store, write: writer.write, newToken });
+    assert.deepEqual(result, { status: "pending", retryAfterMs: 2_000 });
+    assert.equal(writer.calls(), 0);
+  });
+
+  it("retakes a stale claim (a crashed function's), so a set is never stuck", async () => {
+    const { store, claims, advance, questions } = fakeStore();
+    claims.set(key, { token: "crashed", status: "pending", claimedAt: 0 });
+    advance(CLAIM_STALE_SECONDS + 1);
+    const writer = fakeWriter();
+    const result = await ensureStudentQuestionsWith(READING, STUDENT, { store, write: writer.write, newToken });
+    assert.equal(result.status, "ready");
+    assert.equal(writer.calls(), 1);
+    // The crashed holder can't save over it if it ever wakes up.
+    assert.equal(await store.commit(READING, STUDENT, "crashed", ["X?", "Y?", "Z?"]), false);
+    assert.deepEqual(questions.get(key)?.map((q) => q.prompt), ["A?", "B?", "C?"]);
+  });
+
+  it("records a failure: the next kick says failed without calling the model, and Try again writes", async () => {
+    const { store, claims, counted } = fakeStore();
+    const failing = fakeWriter(unusable());
+    const first = await ensureStudentQuestionsWith(READING, STUDENT, { store, write: failing.write, newToken });
+    assert.equal(first.status, "error");
+    assert.equal(claims.size, 0, "the claim was released");
+    assert.equal(counted(), 1);
+
+    // Bouncing between the pages (page 1's kick, page 2's polls) doesn't
+    // call the model again, nor use up the student's tries.
+    const ok = fakeWriter();
+    for (let i = 0; i < 3; i++) {
+      assert.deepEqual(await ensureStudentQuestionsWith(READING, STUDENT, { store, write: ok.write, newToken }), {
+        status: "failed",
+      });
+    }
+    assert.equal(ok.calls(), 0);
+    assert.equal(counted(), 1);
+
+    // Try again (retry) writes.
+    const retry = await ensureStudentQuestionsWith(READING, STUDENT, { store, write: ok.write, newToken }, { retry: true });
+    assert.equal(retry.status, "ready");
+    assert.equal(ok.calls(), 1);
+  });
+
+  it("a given-back failure (no reply) is still recorded as failed, and not counted toward the lifetime limit", async () => {
+    const { store, counted, calls } = fakeStore();
+    const failing = fakeWriter(gatewayErrors.rateLimited());
+    assert.equal((await ensureStudentQuestionsWith(READING, STUDENT, { store, write: failing.write, newToken })).status, "error");
+    assert.equal(calls.get(key)?.length, 1);
+    assert.equal(counted(), 0);
+    assert.equal((await ensureStudentQuestionsWith(READING, STUDENT, { store, write: failing.write, newToken })).status, "failed");
+    assert.equal(failing.calls(), 1);
+  });
+
+  it("after the teacher's Let them try again (call rows cleared), the next kick writes on its own", async () => {
+    const { store, calls } = fakeStore();
+    await ensureStudentQuestionsWith(READING, STUDENT, { store, write: fakeWriter(unusable()).write, newToken });
+    calls.delete(key);
+    const ok = fakeWriter();
+    assert.equal((await ensureStudentQuestionsWith(READING, STUDENT, { store, write: ok.write, newToken })).status, "ready");
+    assert.equal(ok.calls(), 1);
+  });
+
+  it("Try again goes through the usual throttle", async () => {
+    const { store, advance } = fakeStore();
+    const failing = fakeWriter(unusable());
+    for (let i = 0; i < STUDENT_GENERATION_WINDOW_LIMIT; i++) {
+      await ensureStudentQuestionsWith(READING, STUDENT, { store, write: failing.write, newToken }, { retry: true });
+      advance(1);
+    }
+    const result = await ensureStudentQuestionsWith(READING, STUDENT, { store, write: failing.write, newToken }, { retry: true });
+    assert.equal(result.status, "throttled");
+    assert.equal(failing.calls(), STUDENT_GENERATION_WINDOW_LIMIT);
+  });
+
+  it("a saved set is ready with no claim or call", async () => {
+    const { store } = fakeStore();
+    const writer = fakeWriter();
+    await ensureStudentQuestionsWith(READING, STUDENT, { store, write: writer.write, newToken });
+    const again = await ensureStudentQuestionsWith(READING, STUDENT, { store, write: writer.write, newToken }, { retry: true });
+    assert.equal(again.status, "ready");
+    assert.equal(writer.calls(), 1);
+  });
+
+  it("not found, not in class, and not set up never claim", async () => {
+    const writer = fakeWriter();
+    assert.deepEqual(
+      await ensureStudentQuestionsWith(READING, STUDENT, { store: fakeStore({ published: false }).store, write: writer.write, newToken }),
+      { status: "not_found" },
+    );
+    assert.deepEqual(
+      await ensureStudentQuestionsWith(READING, STUDENT, { store: fakeStore({ inClass: false }).store, write: writer.write, newToken }),
+      { status: "not_allowed" },
+    );
+    const { store, claims } = fakeStore();
+    const off = await ensureStudentQuestionsWith(READING, STUDENT, { store, write: writer.write, newToken, configured: false });
+    assert.equal(off.status, "error");
+    assert.equal(claims.size, 0);
+    assert.equal(writer.calls(), 0);
+  });
+
+  it("reads the generation state with the stale window", () => {
+    const st = generationStateStatement(READING, STUDENT);
+    assert.deepEqual(st.params, [READING, STUDENT, CLAIM_STALE_SECONDS]);
+    assert.match(st.text, /from question_generations g where g\.reading_id = \$1::uuid and g\.student_id = \$2::uuid/);
+    assert.match(st.text, /claimed_at < now\(\) - make_interval\(secs => \$3::int\) then 'stale'/);
+    assert.match(st.text, /from student_question_calls c where c\.reading_id = \$1::uuid and c\.student_id = \$2::uuid/);
+    assert.deepEqual(generationStateFromRow({ claim: "live", has_calls: true }), { claim: "live", hasCalls: true });
+    assert.deepEqual(generationStateFromRow({ claim: null, has_calls: false }), { claim: null, hasCalls: false });
+    assert.deepEqual(generationStateFromRow(undefined), { claim: null, hasCalls: false });
+    assert.deepEqual(generationStateFromRow({ claim: "weird" }), { claim: null, hasCalls: false });
   });
 });

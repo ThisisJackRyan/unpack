@@ -210,6 +210,16 @@ export type StudentQuestionStore = {
   commit(readingId: string, studentId: string, token: string, prompts: string[]): Promise<boolean>;
   // After "throttled": when the next call frees up, if the store can say.
   throttledUntil?(readingId: string, studentId: string): Promise<Date | null>;
+  // Where generation stands, for ensureStudentQuestionsWith (see there).
+  generationState?(readingId: string, studentId: string): Promise<GenerationState>;
+};
+
+// The student's claim for this reading, if any ("pending" split by whether
+// it is live or older than CLAIM_STALE_SECONDS), and whether any model
+// call was ever recorded for them on it (student_question_calls).
+export type GenerationState = {
+  claim: "live" | "stale" | "done" | null;
+  hasCalls: boolean;
 };
 
 export type StudentQuestionWriterHooks = {
@@ -319,6 +329,76 @@ export async function getOrCreateStudentQuestionsWith(
   }
   // Committed or lost the claim to a takeover: either way, read what's saved.
   return readyOrPending(store, readingId, studentId);
+}
+
+// What the two-page reading flow asks for (page 1 kicks it in the
+// background, page 2 polls it): the set if it is saved, "pending" while a
+// live claim writes it, "failed" when the last write failed and nobody
+// asked to try again, and otherwise a write started right here, through
+// getOrCreateStudentQuestionsWith and its claim. So it is exactly as
+// idempotent as the first open always was: two kicks for the same student
+// and reading (page 1's after(), page 2's poll, two tabs) make one claim,
+// one model call, one saved set; the loser gets "pending". A stale claim
+// (a stopped function's) is taken over there, so a crash never leaves a
+// set stuck.
+//
+// "failed" is read, not stored: no claim, no set, and at least one call
+// row. A claim is only ever deleted by a failed write's release (a done
+// claim is kept for good), and every claimed write records a call row
+// first, so that is exactly "a write was tried and failed". It keeps a
+// background kick from calling the model again on every page view after a
+// failure (each would count toward the "Try again" throttle): only
+// `retry` (the Try again button) starts another write. A teacher's "Let
+// them try again" deletes the call rows, so the next kick writes again on
+// its own. Never written before (no claim, no calls), or not set up yet:
+// a kick writes (or fails before claiming, as on first open).
+export type EnsureResult = StudentQuestionsResult | { status: "failed" };
+
+export async function ensureStudentQuestionsWith(
+  readingId: string,
+  studentId: string,
+  deps: StudentQuestionDeps,
+  options: { retry?: boolean } = {},
+): Promise<EnsureResult> {
+  const { store } = deps;
+  if (store.generationState) {
+    const lookup = await store.loadContext(readingId, studentId);
+    if (lookup.status !== "ok") return { status: lookup.status };
+    const cached = await store.readQuestions(readingId, studentId);
+    if (cached.length > 0) return { status: "ready", questions: cached };
+    const state = await store.generationState(readingId, studentId);
+    if (state.claim === "live" || state.claim === "done") {
+      // "done" with no set can only mean the set is landing right now.
+      return { status: "pending", retryAfterMs: PENDING_RETRY_AFTER_MS };
+    }
+    if (state.claim === null && state.hasCalls && !options.retry) return { status: "failed" };
+  }
+  return getOrCreateStudentQuestionsWith(readingId, studentId, deps);
+}
+
+// $1 reading, $2 student, $3 stale seconds.
+export function generationStateStatement(readingId: string, studentId: string): Statement {
+  return {
+    text: `select
+  (select case
+     when g.status = 'done' then 'done'
+     when g.claimed_at < now() - make_interval(secs => $3::int) then 'stale'
+     else 'live'
+   end
+   from question_generations g where g.reading_id = $1::uuid and g.student_id = $2::uuid) as claim,
+  exists (
+    select 1 from student_question_calls c where c.reading_id = $1::uuid and c.student_id = $2::uuid
+  ) as has_calls`,
+    params: [readingId, studentId, CLAIM_STALE_SECONDS],
+  };
+}
+
+export function generationStateFromRow(row: Record<string, unknown> | undefined): GenerationState {
+  const claim = row?.claim;
+  return {
+    claim: claim === "live" || claim === "stale" || claim === "done" ? claim : null,
+    hasCalls: row?.has_calls === true,
+  };
 }
 
 // Statements for the Postgres store, kept here so tests can check them.
