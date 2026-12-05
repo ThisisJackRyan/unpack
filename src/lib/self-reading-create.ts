@@ -12,6 +12,14 @@
 // that can't be read) and a transaction that fails leave the allowance as
 // it was. self-reading-create.test.ts and scripts/check-self-learner.ts
 // show it.
+//
+// The create token (create-token.ts): a create whose token is already on
+// one of the account's readings opens that reading (a retry after a lost
+// reply). Looked up first, before the allowance check and the link fetch,
+// so the retry neither meets the limit its first try reached nor fetches
+// the link again; and checked again inside the create transaction, under
+// the account lock, for creates racing each other. Either way no row is
+// inserted and no slot is used.
 
 import type { ReadingFormState } from "@/components/reading-form-state";
 import { withDeadline } from "./deadline";
@@ -19,6 +27,7 @@ import { readingSaveFailedState } from "./create-guard";
 import { resolveReadingSource, type FetchedArticle, type ReadingSourceLogFields } from "./reading-source";
 import { safeErrorFields } from "./safe-error-fields";
 import type { StripFallbackLog } from "./strip-fallback-log";
+import { isCreateTokenConflict, parseCreateToken, SELF_READINGS_CREATE_TOKEN_INDEX } from "./create-token";
 import { createOutcomeRedirect, type CreateOutcome, type CreateRedirect, type SelfReadingDraft } from "./self-allowance";
 import { validateSoloReadingForm } from "./self-reading-form";
 import type { ReadingFormInput } from "./validate-reading";
@@ -27,6 +36,8 @@ export type SelfCreateDeps = {
   // requireSelfLearner: may redirect (signed out, not a self-learner).
   requireAccount: () => Promise<{ id: string }>;
   getAllowance: (accountId: string) => Promise<{ remaining: number }>;
+  // The account's reading with this create token, if any (a read).
+  findByCreateToken: (accountId: string, createToken: string) => Promise<string | undefined>;
   // A write (link_fetch_attempts), so never cut by the deadline.
   recordLinkFetch: (accountId: string) => Promise<boolean>;
   // The note at the link limit, with its retry time (a read).
@@ -57,6 +68,15 @@ export async function createSelfReadingWith(
   const result = validateSoloReadingForm(input);
   if (!result.ok) return { state: { errors: result.errors, values: result.values } };
   const { data, values } = result;
+  // Malformed or missing: no token, the create works as before.
+  const createToken = parseCreateToken(input.createToken);
+  const opened = (id: string): SelfCreateResult => ({ redirect: createOutcomeRedirect({ status: "existing", id }) });
+
+  // A retry of a create that already saved: open its reading.
+  if (createToken) {
+    const existing = await withDeadline(deps.findByCreateToken(account.id, createToken), preWrite);
+    if (existing) return opened(existing);
+  }
 
   // Before fetching anything: no link fetch for a reading that can't be
   // saved. The insert checks again under the lock.
@@ -87,8 +107,18 @@ export async function createSelfReadingWith(
       ...resolved.source,
       gradeLevel: data.gradeLevel,
       questionCount: data.questionCount,
+      createToken,
     });
   } catch (error) {
+    // The index's backstop: a create with the same token committed first.
+    // Its reading is this create's reading.
+    if (createToken && isCreateTokenConflict(error, SELF_READINGS_CREATE_TOKEN_INDEX)) {
+      const existing = await deps.findByCreateToken(account.id, createToken).catch(() => undefined);
+      if (existing) {
+        noteStripFallback();
+        return opened(existing);
+      }
+    }
     deps.log("createSelfReading failed", safeErrorFields(error));
     noteStripFallback();
     return { state: readingSaveFailedState(values) };

@@ -59,6 +59,8 @@ function fakeDb() {
   const deps: SelfCreateDeps = {
     requireAccount: async () => ({ id: "account-1" }),
     getAllowance: async () => ({ remaining: db.remaining() }),
+    // No create token in these tests (create-token.test.ts has them).
+    findByCreateToken: async () => assert.fail("no create token sent"),
     recordLinkFetch: async () => {
       db.linkFetches += 1;
       return true;

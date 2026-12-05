@@ -11,7 +11,7 @@ import { withRetryAt } from "@/lib/local-time";
 import { requestRetryClock } from "@/lib/request-time-zone";
 import { createSelfReadingWith } from "@/lib/self-reading-create";
 import { safeErrorFields } from "@/lib/safe-error-fields";
-import { createSelfReading, getAllowance } from "@/lib/self-readings";
+import { createSelfReading, findSelfReadingByToken, getAllowance } from "@/lib/self-readings";
 import { logStripFallback } from "@/lib/strip-fallback-log";
 import { readingFormInput, readingFormValues } from "@/lib/validate-reading";
 
@@ -27,6 +27,7 @@ export async function createSelfReadingAction(_prev: ReadingFormState, formData:
       createSelfReadingWith(input, preWrite, {
         requireAccount: requireSelfLearner,
         getAllowance: (accountId) => getAllowance(accountId),
+        findByCreateToken: (accountId, createToken) => findSelfReadingByToken(accountId, createToken),
         recordLinkFetch: (accountId) => recordLinkFetchAttempt(accountId),
         linkLimitedMessage: async (accountId) =>
           withRetryAt(LINK_FETCH_LIMITED_MESSAGE, await linkFetchRetryAt(accountId), await requestRetryClock()),

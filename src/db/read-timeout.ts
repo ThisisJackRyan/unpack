@@ -13,10 +13,11 @@
 //
 // Why reads only: an aborted HTTP request does not cancel or roll back the
 // statement on Neon's side. For a write the client then can't know whether
-// it committed, and our writes have no idempotency key to read back by. So
-// bounding a write would turn a slow success into an unknown outcome: a
-// reading created twice, a weekly slot used while an error shows, a check
-// claim held until it goes stale. A read has no side effects, so
+// it committed, and most of our writes have no idempotency key to read
+// back by (the new reading creates do: their create token, see
+// src/lib/create-token.ts). So bounding a write would turn a slow success
+// into an unknown outcome: a weekly slot used while an error shows, a
+// check claim held until it goes stale. A read has no side effects, so
 // abandoning it is safe. Anything the classifier isn't sure is a read
 // counts as a write (no timeout): failing that way only gives back today's
 // behaviour.

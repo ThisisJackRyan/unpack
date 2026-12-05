@@ -43,6 +43,21 @@
 //     works and takes exactly one slot. A teacher create (the real insert)
 //     whose teacher lookup or class check fails, or whose insert fails,
 //     writes no reading.
+// (h) Create tokens (create-token.ts): through createSelfReadingWith, as
+//     the action runs it with the real reads and writes: a create, then a
+//     retry with the same token, opens the same reading with no second row
+//     and no second slot, and a retry by link records no second fetch; a
+//     retry whose first try took the last slot opens its reading, not the
+//     limit; --creates concurrent creates with one token make exactly one
+//     row and one slot (the rest are existing); two tokens make two; no
+//     token makes a new reading every time, as before; the same token on
+//     another account is that account's own reading; a malformed token is
+//     treated as missing; the insert without the account lock (the index
+//     backstop alone) still makes one row and lands every racer on it; a
+//     raw duplicate is a unique violation on the token's index. The same
+//     for a teacher's insert: retry, --creates concurrent, per class (the
+//     same token in another class is a new reading), a deleted reading
+//     frees its token, and the raw duplicate.
 // (f) Delete: user.deleted through handleClerkEvent leaves zero rows of
 //     the account in every self-learner table (counted per table) and the
 //     other account's rows intact; a repeat is already_gone.
@@ -77,6 +92,7 @@ import { allowanceFor } from "@/lib/self-allowance";
 import { QUESTION_GENERATION_LIMIT } from "@/lib/question-rate-limit";
 import {
   createSelfReading,
+  findSelfReadingByToken,
   getAllowance,
   getOrCreateSelfQuestions,
   getSelfReading,
@@ -88,8 +104,9 @@ import { createAccountStatements, hashClerkUserId } from "@/lib/deleted-accounts
 import { guardCreate, readingSaveFailedState } from "@/lib/create-guard";
 import { recordLinkFetchAttempt } from "@/lib/link-fetch-attempts";
 import { SAVE_READING_FAILED_MESSAGE } from "@/lib/reading-source";
-import { insertReading } from "@/lib/readings";
+import { findReadingByToken, insertReading } from "@/lib/readings";
 import { createOutcome, createSelfReadingStatements } from "@/lib/self-allowance";
+import { isCreateTokenConflict, READINGS_CREATE_TOKEN_INDEX, SELF_READINGS_CREATE_TOKEN_INDEX } from "@/lib/create-token";
 import { createSelfReadingWith, type SelfCreateDeps } from "@/lib/self-reading-create";
 import { createTeacherReadingWith, type TeacherCreateDeps } from "@/lib/teacher-reading-create";
 import { readingFormValues, type ReadingFormInput } from "@/lib/validate-reading";
@@ -113,7 +130,7 @@ const SUBMITS = intFlag("submits", 10);
 const RUN_ID = Math.random().toString(36).slice(2, 10);
 const BODY = "Mia walked to the river after the storm and found a fox. ".repeat(10);
 const PROMPTS = ["Why did Mia go to the river?", "What did the fox do?", "What do you think, and why?"];
-const PREFIXES = ["test_self_new", "test_self_a", "test_self_b", "test_self_c", "test_self_d", "test_self_teacher", "test_self_gone", "test_self_kept", "test_self_create"];
+const PREFIXES = ["test_self_new", "test_self_a", "test_self_b", "test_self_c", "test_self_d", "test_self_teacher", "test_self_gone", "test_self_kept", "test_self_create", "test_self_token", "test_self_token2"];
 const FREE = allowanceFor("free");
 
 const sql = getSql();
@@ -712,6 +729,7 @@ async function checkFailedCreates() {
   const real = (): SelfCreateDeps => ({
     requireAccount: async () => ({ id: eId }),
     getAllowance: (id) => getAllowance(id),
+    findByCreateToken: (id, token) => findSelfReadingByToken(id, token),
     recordLinkFetch: (id) => recordLinkFetchAttempt(id),
     linkLimitedMessage: async () => "limited",
     fetchArticle: async (url) => ({ title: "From the page", text: BODY, url, trimmed: false }),
@@ -782,6 +800,7 @@ async function checkFailedCreates() {
   const teacherDeps = (over: Partial<TeacherCreateDeps>): TeacherCreateDeps => ({
     requireTeacher: async () => ({ id: teacherId }),
     ownsClass: async () => true,
+    findByCreateToken: (c, t, token) => findReadingByToken(c, t, token),
     recordLinkFetch: async () => true,
     linkLimitedMessage: async () => "limited",
     fetchArticle: async (url) => ({ title: "Page", text: BODY, url, trimmed: false }),
@@ -810,6 +829,190 @@ async function checkFailedCreates() {
       `teacher create, ${name}: the form keeps everything, no reading written`,
     );
   }
+}
+
+async function checkCreateTokens() {
+  console.log("\n== (h) CREATE TOKENS ==");
+  const tId = await newAccount("test_self_token", "self_learner");
+  const uId = await newAccount("test_self_token2", "self_learner");
+  const text: ReadingFormInput = { source: "text", url: "", title: "Token create", bodyText: BODY, gradeLevel: "5", questionCount: "3", questionMode: null };
+  const withToken = (createToken: unknown, over: Partial<ReadingFormInput> = {}): ReadingFormInput => ({ ...text, ...over, createToken });
+  let fetches = 0;
+  const real = (accountId: string): SelfCreateDeps => ({
+    requireAccount: async () => ({ id: accountId }),
+    getAllowance: (id) => getAllowance(id),
+    findByCreateToken: (id, token) => findSelfReadingByToken(id, token),
+    // Counted here, not in link_fetch_attempts: the fetch is a fake.
+    recordLinkFetch: async () => {
+      fetches += 1;
+      return true;
+    },
+    linkLimitedMessage: async () => "limited",
+    fetchArticle: async (url) => ({ title: "From the page", text: BODY, url, trimmed: false }),
+    createSelfReading: (id, draft) => createSelfReading(id, draft),
+    log: () => {},
+    logStripFallback: () => {},
+  });
+  const run = (input: ReadingFormInput, deps: SelfCreateDeps) =>
+    keepingAlive(() =>
+      guardCreate((preWrite) => createSelfReadingWith(input, preWrite, deps), () => ({ state: readingSaveFailedState(readingFormValues(input)) }), {
+        rethrow: rethrowNext,
+        onError: () => {},
+        deadlineMs: 5_000,
+      }),
+    );
+  const pathOf = (result: Awaited<ReturnType<typeof run>>) => ("redirect" in result ? result.redirect.path : "state");
+  const rows = async (id: string) => (await one<{ n: number }>(sql`select count(*)::int as n from self_readings where account_id = ${id}`)).n;
+  const clear = async (id: string) => {
+    await sql`delete from self_readings where account_id = ${id}`;
+  };
+
+  // Retry after a lost reply.
+  const token = randomUUID();
+  const first = pathOf(await run(withToken(token), real(tId)));
+  const retry = pathOf(await run(withToken(token, { title: "Edited after a lost reply" }), real(tId)));
+  check(first.startsWith("/learn/r/") && retry === first, `a retry with the same token opens the same reading (${first}, ${retry})`);
+  const saved = await one<{ title: string; create_token: string }>(sql`select title, create_token from self_readings where account_id = ${tId}`);
+  check((await rows(tId)) === 1 && (await getAllowance(tId)).remaining === FREE.readings - 1, "...one row, one slot used");
+  check(saved.title === "Token create" && saved.create_token === token, "...saved as the first try sent it, with its token");
+  const upper = pathOf(await run(withToken(token.toUpperCase()), real(tId)));
+  check(upper === first && (await rows(tId)) === 1, "an uppercase copy of the token is the same token");
+
+  // A retry by link fetches nothing again.
+  const linkToken = randomUUID();
+  const link = withToken(linkToken, { source: "link", url: "https://example.invalid/token", bodyText: "" });
+  const fetchesBefore = fetches;
+  const linkFirst = pathOf(await run(link, real(tId)));
+  const linkRetry = pathOf(await run(link, real(tId)));
+  check(linkFirst === linkRetry && fetches === fetchesBefore + 1 && (await rows(tId)) === 2, `a link retry opens its reading with no second fetch (${fetches - fetchesBefore} fetch)`);
+
+  // The retry whose first try took the last slot.
+  for (let i = (await rows(tId)); i < FREE.readings - 1; i++) await run(text, real(tId));
+  const lastToken = randomUUID();
+  const last = pathOf(await run(withToken(lastToken), real(tId)));
+  const lastRetry = pathOf(await run(withToken(lastToken), real(tId)));
+  const fresh = pathOf(await run(withToken(randomUUID()), real(tId)));
+  check(last.startsWith("/learn/r/") && lastRetry === last, `at the limit, a retry of the create that took the last slot opens it (${lastRetry})`);
+  check(fresh === "/learn/new" && (await rows(tId)) === FREE.readings, `...a new token there is the limit (${fresh}), ${FREE.readings} rows`);
+  await clear(tId);
+
+  // Concurrent creates with one token: through the action's flow (all may
+  // pass the early lookup together) and straight at the transaction.
+  const raceToken = randomUUID();
+  const raced = await Promise.all(Array.from({ length: CREATES }, () => run(withToken(raceToken), real(tId))));
+  const racedPaths = new Set(raced.map(pathOf));
+  check(racedPaths.size === 1 && [...racedPaths][0].startsWith("/learn/r/"), `${CREATES} concurrent creates with one token all open one reading (${[...racedPaths].join(", ")})`);
+  check((await rows(tId)) === 1 && (await getAllowance(tId)).remaining === FREE.readings - 1, "...one row, one slot");
+  const direct = await Promise.all(
+    Array.from({ length: CREATES }, (_, i) => createSelfReading(tId, { title: `Direct ${i}`, bodyText: BODY, sourceUrl: null, bodyTrimmed: false, gradeLevel: "5", questionCount: 3, createToken: raceToken })),
+  );
+  check(direct.every((o) => o.status === "existing") && (await rows(tId)) === 1, `${CREATES} more straight at the transaction: all existing (${[...new Set(direct.map((o) => o.status))].join(", ")})`);
+  await clear(tId);
+
+  // The index backstop alone: the insert without the account lock (a
+  // placeholder keeps the statement indexes createOutcome reads).
+  const backstopToken = randomUUID();
+  const unlocked = await Promise.all(
+    Array.from({ length: CREATES }, (_, i) => {
+      const [, ...rest] = createSelfReadingStatements(tId, { title: `Unlocked ${i}`, bodyText: BODY, sourceUrl: null, bodyTrimmed: false, gradeLevel: "5", questionCount: 3, createToken: backstopToken }, FREE);
+      return neonExecutor([{ text: "select 1", params: [] }, ...rest]).then((r) => createOutcome(r, FREE));
+    }),
+  );
+  const unlockedIds = new Set(unlocked.map((o) => ("id" in o ? o.id : o.status)));
+  check(
+    (await rows(tId)) === 1 && unlocked.filter((o) => o.status === "created").length === 1 && unlockedIds.size === 1,
+    `without the lock, ON CONFLICT alone: 1 row, every racer on it (${[...new Set(unlocked.map((o) => o.status))].join(", ")})`,
+  );
+  let selfDuplicate: unknown;
+  try {
+    await sql`insert into self_readings (account_id, title, body_text, grade_level, create_token) values (${tId}, 'Dup', ${BODY}, '5', ${backstopToken})`;
+  } catch (error) {
+    selfDuplicate = error;
+  }
+  check(isCreateTokenConflict(selfDuplicate, SELF_READINGS_CREATE_TOKEN_INDEX), "a raw duplicate is a unique violation on self_readings_account_create_token_unique");
+  await clear(tId);
+
+  // Two tokens, no token, another account, a malformed token.
+  await Promise.all([run(withToken(randomUUID()), real(tId)), run(withToken(randomUUID()), real(tId))]);
+  check((await rows(tId)) === 2, "two tokens make two readings");
+  await run(text, real(tId));
+  await run(text, real(tId));
+  check((await rows(tId)) === 4, "no token: a new reading every time, as before");
+  await clear(tId);
+  const shared = randomUUID();
+  const mine = pathOf(await run(withToken(shared), real(tId)));
+  const theirs = pathOf(await run(withToken(shared), real(uId)));
+  check(mine !== theirs && (await rows(tId)) === 1 && (await rows(uId)) === 1, "the same token on another account is that account's own reading");
+  await clear(tId);
+  await run(withToken("not-a-uuid"), real(tId));
+  await run(withToken("not-a-uuid"), real(tId));
+  const nulls = await one<{ n: number }>(sql`select count(*)::int as n from self_readings where account_id = ${tId} and create_token is null`);
+  check((await rows(tId)) === 2 && nulls.n === 2, "a malformed token is treated as missing (two readings, no token stored)");
+  await clear(tId);
+  await clear(uId);
+
+  // A teacher's insert.
+  const { id: classA } = await one<{ id: string }>(sql`select id from classes where teacher_id = ${teacherId} limit 1`);
+  const { id: classB } = await one<{ id: string }>(sql`
+    insert into classes (teacher_id, name, grade_level, join_code)
+    values (${teacherId}, 'Token class', '5', ${`T${RUN_ID}`.toUpperCase()}) returning id`);
+  const classRows = async (classId: string, t: string) =>
+    (await one<{ n: number }>(sql`select count(*)::int as n from readings where class_id = ${classId} and create_token = ${t}`)).n;
+  const teacherDraft = (createToken: string | null) => ({
+    title: "Token reading",
+    bodyText: BODY,
+    sourceUrl: null,
+    bodyTrimmed: false,
+    gradeLevel: null,
+    questionCount: 3,
+    questionMode: "shared" as const,
+    createToken,
+  });
+  const tToken = randomUUID();
+  const made = await insertReading(classA, teacherId, teacherDraft(tToken));
+  const again = await insertReading(classA, teacherId, { ...teacherDraft(tToken), title: "Edited" });
+  check(!!made && !made.existing && again?.existing === true && again.id === made.id && (await classRows(classA, tToken)) === 1, "teacher: a retry with the same token is the same reading, no second row");
+  const viaFlow = await keepingAlive(() =>
+    guardCreate(
+      (preWrite) =>
+        createTeacherReadingWith(classA, { ...text, gradeLevel: "", questionMode: "shared", createToken: tToken }, preWrite, {
+          requireTeacher: async () => ({ id: teacherId }),
+          ownsClass: async () => true,
+          findByCreateToken: (c, t, token) => findReadingByToken(c, t, token),
+          recordLinkFetch: async () => true,
+          linkLimitedMessage: async () => "limited",
+          fetchArticle: async (url) => ({ title: "Page", text: BODY, url, trimmed: false }),
+          insertReading: (c, t, draft) => insertReading(c, t, draft),
+          log: () => {},
+          logStripFallback: () => {},
+        }),
+      () => ({ state: readingSaveFailedState(readingFormValues(text)) }),
+      { rethrow: rethrowNext, onError: () => {}, deadlineMs: 5_000 },
+    ),
+  );
+  check("readingId" in viaFlow && viaFlow.readingId === made?.id && viaFlow.existing, "...and through createTeacherReadingWith it opens that reading");
+  const tRace = randomUUID();
+  const tRaced = await Promise.all(Array.from({ length: CREATES }, () => insertReading(classA, teacherId, teacherDraft(tRace))));
+  check(
+    (await classRows(classA, tRace)) === 1 && new Set(tRaced.map((o) => o?.id)).size === 1 && tRaced.filter((o) => o && !o.existing).length === 1,
+    `teacher: ${CREATES} concurrent inserts with one token make one reading`,
+  );
+  const inB = await insertReading(classB, teacherId, teacherDraft(tToken));
+  check(!!inB && !inB.existing && inB.id !== made?.id && (await classRows(classB, tToken)) === 1, "teacher: the same token in another class is a new reading");
+  await sql`delete from readings where id = ${made?.id ?? null}`;
+  const afterDelete = await insertReading(classA, teacherId, teacherDraft(tToken));
+  check(!!afterDelete && !afterDelete.existing && (await classRows(classA, tToken)) === 1, "teacher: a deleted reading frees its token (a retry creates anew)");
+  const noToken = [await insertReading(classA, teacherId, teacherDraft(null)), await insertReading(classA, teacherId, teacherDraft(null))];
+  check(noToken.every((o) => o && !o.existing) && noToken[0]?.id !== noToken[1]?.id, "teacher: no token, a new reading every time, as before");
+  let teacherDuplicate: unknown;
+  try {
+    await sql`insert into readings (class_id, title, body_text, create_token) values (${classA}, 'Dup', ${BODY}, ${tToken})`;
+  } catch (error) {
+    teacherDuplicate = error;
+  }
+  check(isCreateTokenConflict(teacherDuplicate, READINGS_CREATE_TOKEN_INDEX), "a raw duplicate is a unique violation on readings_class_create_token_unique");
+  const otherTeacher = await insertReading(classA, tId, teacherDraft(randomUUID()));
+  check(otherTeacher === undefined, "teacher: another account's insert into the class writes nothing");
 }
 
 async function fullSelfLearner(prefix: string): Promise<string> {
@@ -887,6 +1090,7 @@ async function main(): Promise<void> {
     await checkGivenBackChecks();
     await checkRoleAndOwnerAtWrite();
     await checkFailedCreates();
+    await checkCreateTokens();
     await checkDelete();
   } finally {
     await cleanup();

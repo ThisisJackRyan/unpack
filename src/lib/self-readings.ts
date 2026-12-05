@@ -21,6 +21,7 @@ import {
   createOutcome,
   createSelfReadingStatements,
   selfLearnerPlan,
+  selfReadingByTokenStatement,
   type AllowanceState,
   type CreateOutcome,
   type ReadingAllowance,
@@ -65,6 +66,19 @@ export async function createSelfReading(
 ): Promise<CreateOutcome> {
   const allowance = currentAllowance();
   return createOutcome(await execute(createSelfReadingStatements(accountId, draft, allowance)), allowance);
+}
+
+// The account's reading with this create token (create-token.ts), if
+// any: a read, before the allowance check and any link fetch, so a retry
+// after a lost reply opens its reading without fetching the link again or
+// meeting the limit its first try reached.
+export async function findSelfReadingByToken(
+  accountId: string,
+  createToken: string,
+  execute: StatementExecutor = neonExecutor,
+): Promise<string | undefined> {
+  const [rows = []] = await execute([selfReadingByTokenStatement(accountId, createToken)]);
+  return rows[0] ? String(rows[0].id) : undefined;
 }
 
 export type SelfReadingView = {

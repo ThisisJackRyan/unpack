@@ -71,6 +71,8 @@ The files are not idempotent and nothing records which ones were applied. Run th
 | `0007_teacher_gaps` | `col(student_question_calls, given_back)` |
 | `0008_self_learner` | `col(teachers, age_confirmed_at)` |
 | `0009_hardening` | `col(deleted_clerk_users, clerk_deleted_at)` and `col(self_readings, slot_released_at)` |
+| `0010_reading_body_trimmed` | `col(readings, body_trimmed)` and `col(self_readings, body_trimmed)` |
+| `0012_create_tokens` | `col(readings, create_token)` and `col(self_readings, create_token)` |
 
 `0009_hardening.sql` was edited in place (PR 16). A database that got the earlier hand-applied 0009 has `slot_released_at` but not `clerk_deleted_at` (and has the index `deleted_clerk_users_deleted_at_idx`). Running the current file there fails at `CREATE TABLE` and rolls back, and the missing column breaks the under-13 delete. For that case, run this in the SQL Editor instead of the file:
 

@@ -9,6 +9,7 @@ import { LINK_FETCH_LIMITED_MESSAGE } from "@/lib/link-rate-limit";
 import { withRetryAt } from "@/lib/local-time";
 import { requestRetryClock } from "@/lib/request-time-zone";
 import {
+  findReadingByToken,
   getReadingForTeacher,
   insertReading,
   saveReadingEdit,
@@ -44,6 +45,7 @@ export async function createReading(
       createTeacherReadingWith(classId, input, preWrite, {
         requireTeacher: getOrCreateTeacher,
         ownsClass: async (id, teacherId) => !!(await getClassForTeacher(id, teacherId)),
+        findByCreateToken: (id, teacherId, createToken) => findReadingByToken(id, teacherId, createToken),
         recordLinkFetch: (teacherId) => recordLinkFetchAttempt(teacherId),
         linkLimitedMessage: async (teacherId) =>
           withRetryAt(LINK_FETCH_LIMITED_MESSAGE, await linkFetchRetryAt(teacherId), await requestRetryClock()),
@@ -63,8 +65,10 @@ export async function createReading(
 
   // "Create & generate": the reading page starts writing the shared set
   // with the same action as its Generate button (same checks and limits).
-  // A per-student reading has no set to write, so it just saves.
-  const generate = formData.get("then") === "generate" && result.draft.questionMode === "shared";
+  // A per-student reading has no set to write, so it just saves. A retry
+  // that lands on the reading already saved (its create token) keeps the
+  // flag: the page writes the set only for a shared draft with none yet.
+  const generate = formData.get("then") === "generate" && result.questionMode === "shared";
   redirect(`/teacher/classes/${classId}/readings/${result.readingId}${generate ? `?${GENERATE_FLAG}=1` : ""}`);
 }
 

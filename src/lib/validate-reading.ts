@@ -1,5 +1,6 @@
 import { isGradeLevel, type GradeLevel } from "./grade-levels";
 import { isQuestionMode, type QuestionMode } from "./question-modes";
+import { CREATE_TOKEN_FIELD } from "./create-token";
 
 // Pure validation for the add and edit reading forms, shared by the server
 // actions, the article extractor, and tests. Safe to import from client code.
@@ -165,6 +166,9 @@ export type ReadingFormInput = {
   gradeLevel: unknown;
   questionCount: unknown;
   questionMode: unknown;
+  // The new reading forms' create token, raw (parseCreateToken in
+  // create-token.ts checks it). Never shown again or logged.
+  createToken?: unknown;
 };
 
 // The form's fields from a submitted FormData (a field the form doesn't
@@ -178,6 +182,7 @@ export function readingFormInput(formData: { get(name: string): unknown }): Read
     gradeLevel: formData.get("gradeLevel"),
     questionCount: formData.get("questionCount"),
     questionMode: formData.get("questionMode"),
+    createToken: formData.get(CREATE_TOKEN_FIELD),
   };
 }
 

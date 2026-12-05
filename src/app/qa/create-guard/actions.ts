@@ -38,6 +38,8 @@ export async function qaCreateAction(options: QaCreateOptions, _prev: ReadingFor
           return { id: "qa-account" };
         },
         getAllowance: async () => ({ remaining: 5 }),
+        // No database: no reading has the form's create token.
+        findByCreateToken: async () => undefined,
         recordLinkFetch: async () => true,
         linkLimitedMessage: async () => "",
         fetchArticle: async () => {
