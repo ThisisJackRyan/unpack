@@ -78,6 +78,7 @@ import { QUESTION_GENERATION_LIMIT } from "@/lib/question-rate-limit";
 import {
   createSelfReading,
   getAllowance,
+  ensureSelfQuestions,
   getOrCreateSelfQuestions,
   getSelfReading,
   listSelfHistory,
@@ -113,7 +114,7 @@ const SUBMITS = intFlag("submits", 10);
 const RUN_ID = Math.random().toString(36).slice(2, 10);
 const BODY = "Mia walked to the river after the storm and found a fox. ".repeat(10);
 const PROMPTS = ["Why did Mia go to the river?", "What did the fox do?", "What do you think, and why?"];
-const PREFIXES = ["test_self_new", "test_self_a", "test_self_b", "test_self_c", "test_self_d", "test_self_teacher", "test_self_gone", "test_self_kept", "test_self_create"];
+const PREFIXES = ["test_self_new", "test_self_a", "test_self_b", "test_self_c", "test_self_d", "test_self_teacher", "test_self_gone", "test_self_kept", "test_self_create", "test_self_k"];
 const FREE = allowanceFor("free");
 
 const sql = getSql();
@@ -398,6 +399,38 @@ async function checkFailedGenerations() {
     where r.account_id = ${cId} and r.slot_released_at is not null
       and exists (select 1 from self_questions q where q.reading_id = r.id)`);
   check(withQuestions.n === 0, `no reading with questions is ever marked released (${withQuestions.n})`);
+}
+
+// The two-page flow: the create action's after(), page 1's after() and
+// page 2's polls all ask ensureSelfQuestions at once. One claim, one
+// counted generation, one model call; a failed write is "failed" (no
+// model call, nothing counted) until Try again.
+async function checkBackgroundKick() {
+  console.log("\n== BACKGROUND KICK (create + page 1 + page 2 polls) ==");
+  const kId = await newAccount("test_self_k", "self_learner");
+  const readingId = await rawReading(kId, "Kick");
+  let writes = 0;
+  const slow = async (): Promise<string[]> => {
+    writes++;
+    await new Promise((r) => setTimeout(r, 300));
+    return PROMPTS;
+  };
+  const results = await Promise.all(Array.from({ length: 8 }, () => ensureSelfQuestions(kId, readingId, { write: slow })));
+  const counted = await one<{ n: number }>(sql`
+    select count(*)::int as n from question_generation_attempts where teacher_id = ${kId}`);
+  check(writes === 1 && counted.n === 1, `8 concurrent kicks: ${writes} model calls, ${counted.n} counted generations (want 1, 1)`);
+  check(results.some((r) => r.status === "ready"), `kicks: ${[...new Set(results.map((r) => r.status))].join(",")}`);
+
+  const failId = await rawReading(kId, "Kick fail");
+  const failing = async (): Promise<string[]> => {
+    throw new QuestionWriterError("failed", "a fake outage");
+  };
+  const failed = await ensureSelfQuestions(kId, failId, { write: failing });
+  writes = 0;
+  const again = await ensureSelfQuestions(kId, failId, { write: slow });
+  check(failed.status === "error" && again.status === "failed" && writes === 0, `failed write recorded: ${failed.status}, then ${again.status}`);
+  const retry = await ensureSelfQuestions(kId, failId, { write: slow, retry: true });
+  check(retry.status === "ready" && writes === 1, `Try again writes: ${retry.status}`);
 }
 
 // PR 16 review A1: an open refused by the question limit used to give the
@@ -881,6 +914,7 @@ async function main(): Promise<void> {
     await checkIsolation();
     await checkAllowance();
     await checkFailedGenerations();
+    await checkBackgroundKick();
     await checkRateLimitedKeepsSlot();
     await checkSoloFlow();
     await checkLockedAnswers();

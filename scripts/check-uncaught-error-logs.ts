@@ -16,7 +16,8 @@
 //   unreachable  the CI build's DATABASE_URL (localhost), where nothing
 //                answers: the driver posts to https://localhost/sql and the
 //                connection is refused, as in the reviewer's repro.
-// In each it opens /join, /c, and /c/r/<id> (generateMetadata) with a fake
+// In each it opens /join, /c, /c/r/<id> and /c/r/<id>/questions
+// (generateMetadata) with a fake
 // student session cookie, and calls sendChallengeAction (a server action
 // whose session lookup is outside its try; its id is read from the build's
 // server-reference-manifest.json), then reads everything the server
@@ -196,7 +197,7 @@ async function checkMode(mode: Mode) {
     await waitFor(`next start on ${port}`, 60_000, async () => (await fetch(`http://127.0.0.1:${port}/`)).status > 0);
     const readingId = randomUUID();
     const digests: string[] = [];
-    for (const path of ["/join", "/c", `/c/r/${readingId}`]) {
+    for (const path of ["/join", "/c", `/c/r/${readingId}`, `/c/r/${readingId}/questions`]) {
       const response = await fetch(`http://127.0.0.1:${port}${path}`, {
         headers: { cookie: `${STUDENT_SESSION_COOKIE}=${TOKEN}` },
         redirect: "manual",
@@ -219,7 +220,8 @@ async function checkMode(mode: Mode) {
     const body = new FormData();
     body.append("0", JSON.stringify([readingId, {}, "$K1"]));
     body.append("1_note", "a note");
-    const action = await fetch(`http://127.0.0.1:${port}/c/r/${readingId}`, {
+    // The note form lives on the questions page (page 2).
+    const action = await fetch(`http://127.0.0.1:${port}/c/r/${readingId}/questions`, {
       method: "POST",
       headers: {
         "next-action": actionId("src/app/c/r/[readingId]/actions.ts", "sendChallengeAction"),
