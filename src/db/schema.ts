@@ -10,6 +10,7 @@ import {
   text,
   timestamp,
   unique,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 import { GRADE_LEVELS } from "../lib/grade-levels";
@@ -119,10 +120,17 @@ export const readings = pgTable(
     questionCount: integer("question_count").notNull().default(3),
     questionMode: questionModeEnum("question_mode").notNull().default("shared"),
     status: readingStatusEnum("status").notNull().default("draft"),
+    // The new reading form's create token (src/lib/create-token.ts): a
+    // retry with the same token lands on this reading. Unique per class
+    // where set; null for readings created without one.
+    createToken: uuid("create_token"),
     createdAt: createdAt(),
   },
   (t) => [
     index("readings_class_id_idx").on(t.classId),
+    uniqueIndex("readings_class_create_token_unique")
+      .on(t.classId, t.createToken)
+      .where(sql`${t.createToken} is not null`),
     check(
       "readings_question_count_check",
       sql`${t.questionCount} between 1 and 10`,
@@ -547,10 +555,16 @@ export const selfReadings = pgTable(
     questionsClaimToken: uuid("questions_claim_token"),
     questionsClaimedAt: timestamp("questions_claimed_at", { withTimezone: true }),
     slotReleasedAt: timestamp("slot_released_at", { withTimezone: true }),
+    // As readings.create_token, unique per account (the allowance's scope)
+    // where set: a retry lands on this reading and uses no second slot.
+    createToken: uuid("create_token"),
     createdAt: createdAt(),
   },
   (t) => [
     index("self_readings_account_id_created_at_idx").on(t.accountId, t.createdAt),
+    uniqueIndex("self_readings_account_create_token_unique")
+      .on(t.accountId, t.createToken)
+      .where(sql`${t.createToken} is not null`),
     check(
       "self_readings_question_count_check",
       sql`${t.questionCount} between 1 and 10`,
