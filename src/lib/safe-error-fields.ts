@@ -49,7 +49,10 @@ export const UNLOGGABLE_NAME = "UnloggableError";
 
 // The only error messages a log may print: fixed text with no user
 // input, matched exactly (never by prefix or pattern), here and in
-// safe-console.ts's error lines. Each is spelled out, so a change to a
+// safe-console.ts's error lines. So a message with a label in it
+// ("createReading: pre-check deadline passed") or text after it is
+// dropped; only safe-console.ts keeps a label, in front of the class on
+// a log line, and only a plain code name. Each is spelled out, so a change to a
 // class's message drops it from the logs until it is listed here.
 export const FIXED_ERROR_MESSAGES: ReadonlySet<string> = new Set([
   // A missing AI Gateway key.
