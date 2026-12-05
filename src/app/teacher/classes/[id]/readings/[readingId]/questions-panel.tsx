@@ -29,6 +29,7 @@ import {
 } from "@/components/ui";
 import { RetryIcon } from "@/components/answer-parts";
 import { WritingQuestions } from "@/components/writing-questions";
+import { PendingRefresh } from "@/components/refresh";
 import { WRITING_A_SAMPLE, WRITING_ONE_QUESTION, WRITING_QUESTIONS_TEACHER } from "@/components/writing-questions-text";
 import {
   QUESTION_MAX_LENGTH,
@@ -49,6 +50,13 @@ type Props = {
   questions: Question[];
   // Arrived from "Create & generate": write the set once on load.
   autoGenerate?: boolean;
+  // The set is being written in the background ("Create & generate", or
+  // another tab's Generate): the panel waits and refreshes every
+  // retryAfterMs until it lands, up to maxTries.
+  writingInBackground?: { retryAfterMs: number; maxTries: number } | null;
+  // The last background write failed: why (an amber note at the question
+  // limit, an error otherwise).
+  backgroundError?: { message: string; limit: boolean } | null;
 };
 
 type Running = { intent: QuestionIntent; questionId?: string };
@@ -64,7 +72,16 @@ const ROLE_LABELS: Record<QuestionRole, string> = {
 // (modeled on the Google Gemini "Creating a quiz" flow), a friendly "Writing
 // questions…" card while writing, and a confirm step before Regenerate all, Publish, and
 // Delete.
-export function QuestionsPanel({ action, mode, questionCount, gradeLabel, questions, autoGenerate = false }: Props) {
+export function QuestionsPanel({
+  action,
+  mode,
+  questionCount,
+  gradeLabel,
+  questions,
+  autoGenerate = false,
+  writingInBackground = null,
+  backgroundError = null,
+}: Props) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [running, setRunning] = useState<Running | null>(null);
   // Where focus goes once an action finishes (the card's Edit button after
@@ -176,10 +193,25 @@ export function QuestionsPanel({ action, mode, questionCount, gradeLabel, questi
         {panelError}
       </ErrorMessage>
       {!pending && state.limit && <LimitNotice>{state.limit}</LimitNotice>}
+      {/* The background write's failure, until this panel has its own
+          result to show. */}
+      {!pending && !state.error && !state.limit && !state.ok && shared && !hasSet && backgroundError && (
+        backgroundError.limit ? (
+          <LimitNotice>{backgroundError.message}</LimitNotice>
+        ) : (
+          <ErrorMessage>{backgroundError.message}</ErrorMessage>
+        )
+      )}
 
       {shared ? (
         busy("generate") || busy("regenerate_all") ? (
           <WritingQuestions label={WRITING_QUESTIONS_TEACHER} announce={false} />
+        ) : writingInBackground && !hasSet ? (
+          <PendingRefresh
+            retryAfterMs={writingInBackground.retryAfterMs}
+            maxTries={writingInBackground.maxTries}
+            label={WRITING_QUESTIONS_TEACHER}
+          />
         ) : hasSet ? (
           <ol className="flex flex-col gap-3" aria-label="Questions">
             {questions.map((q) => (
