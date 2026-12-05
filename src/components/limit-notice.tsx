@@ -2,10 +2,19 @@
 // role="status", so a screen reader hears it when it appears. Used for
 // every rate-limited state (joining, links, question writing, Try again,
 // answer checks); the weekly allowance has its own (src/app/learn/allowance.tsx).
-export function LimitNotice({ children, large = false }: { children: React.ReactNode; large?: boolean }) {
+// Pass announce={false} where a live region already says the same.
+export function LimitNotice({
+  children,
+  large = false,
+  announce = true,
+}: {
+  children: React.ReactNode;
+  large?: boolean;
+  announce?: boolean;
+}) {
   return (
     <div
-      role="status"
+      role={announce ? "status" : undefined}
       className={`flex gap-3 rounded-2xl border-2 border-warning-200 bg-warning-50 text-warning-950 ${large ? "px-5 py-4 text-lg" : "px-4 py-3 text-base"}`}
     >
       <svg

@@ -51,9 +51,9 @@ type Props = {
   // Arrived from "Create & generate": write the set once on load.
   autoGenerate?: boolean;
   // The set is being written in the background ("Create & generate", or
-  // another tab's Generate): the panel waits and refreshes every
-  // retryAfterMs until it lands, up to maxTries.
-  writingInBackground?: { retryAfterMs: number; maxTries: number } | null;
+  // another tab's Generate): the panel waits and refreshes (with backoff)
+  // until it lands, for up to capMs.
+  writingInBackground?: { capMs: number } | null;
   // The last background write failed: why (an amber note at the question
   // limit, an error otherwise).
   backgroundError?: { message: string; limit: boolean } | null;
@@ -207,11 +207,7 @@ export function QuestionsPanel({
         busy("generate") || busy("regenerate_all") ? (
           <WritingQuestions label={WRITING_QUESTIONS_TEACHER} announce={false} />
         ) : writingInBackground && !hasSet ? (
-          <PendingRefresh
-            retryAfterMs={writingInBackground.retryAfterMs}
-            maxTries={writingInBackground.maxTries}
-            label={WRITING_QUESTIONS_TEACHER}
-          />
+          <PendingRefresh capMs={writingInBackground.capMs} label={WRITING_QUESTIONS_TEACHER} />
         ) : hasSet ? (
           <ol className="flex flex-col gap-3" aria-label="Questions">
             {questions.map((q) => (

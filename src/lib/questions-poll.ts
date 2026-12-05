@@ -9,7 +9,10 @@
 // between asks. Asking also starts the write when nothing ever started it
 // (a deep link), idempotently (see ensureStudentQuestionsWith). After
 // POLL_CAP_MS of waiting it stops and offers Try again ("slow"), so a
-// stuck tab never polls forever; Try again starts a fresh wait.
+// stuck tab never polls forever; Try again starts a fresh wait. The cap is
+// a client timer from the moment the wait began (the page mounting, or Try
+// again), not the time the next answer arrives: the first ask can itself
+// run the whole write (up to 110s), and the note still shows at 60s.
 
 // What the server says about a reading's questions. Messages are already
 // the reader's (student or self-learner) copy.
@@ -65,6 +68,33 @@ export function nextPollStep(status: QuestionsStatus | null, elapsedMs: number, 
     return { view: { kind: "waiting" }, nextDelayMs: Math.max(0, Math.min(delay, POLL_CAP_MS - elapsedMs)) };
   }
   return { view: status, nextDelayMs: null };
+}
+
+// The cap timer fired: a wait still asking turns "slow" (asks stop); a
+// settled view stays as it is.
+export function capView(view: PollView): PollView {
+  return view.kind === "waiting" ? { kind: "slow" } : view;
+}
+
+// What the wait's live region says (it stays mounted, so each change is
+// read out once). Waiting says nothing more: the "Writing your
+// questions…" line is already there. Ready says nothing here either: the
+// wait unmounts as the page refreshes into the form, so the page's own
+// QuestionsArrived region says QUESTIONS_READY_ANNOUNCEMENT.
+export const QUESTIONS_READY_ANNOUNCEMENT = "Your questions are ready.";
+export const SLOW_MESSAGE = "This is taking longer than usual.";
+
+export function waitAnnouncement(view: PollView): string {
+  switch (view.kind) {
+    case "slow":
+      return SLOW_MESSAGE;
+    case "failed":
+    case "limit":
+    case "unavailable":
+      return view.message;
+    default:
+      return "";
+  }
 }
 
 // Whether the view offers Try again.

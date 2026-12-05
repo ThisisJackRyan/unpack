@@ -10,6 +10,13 @@ export type ReadingSurface = "class" | "self";
 
 const BASE: Record<ReadingSurface, string> = { class: "/c/r", self: "/learn/r" };
 
+// Each surface's home, where page 2's "Back to my readings" goes.
+const HOME: Record<ReadingSurface, string> = { class: "/c", self: "/learn" };
+
+export function readingsHomePath(surface: ReadingSurface): string {
+  return HOME[surface];
+}
+
 // Page 1: the passage.
 export function readingPath(surface: ReadingSurface, readingId: string): string {
   return `${BASE[surface]}/${readingId}`;

@@ -3,7 +3,8 @@ import { headers } from "next/headers";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { QuestionsWait } from "@/components/questions-wait";
-import { REREAD_LABEL } from "@/components/reread-label";
+import { READINGS_HOME_LABEL, REREAD_LABEL } from "@/components/reread-label";
+import { QuestionsArrived } from "@/components/questions-arrived";
 import { backLink, card } from "@/components/ui";
 import { questionCountLabel } from "@/lib/question-modes";
 import {
@@ -19,7 +20,7 @@ import { loadReadingProgress } from "@/lib/reading-progress-db";
 import { getStudentSession, requireStudentSession } from "@/lib/student-auth";
 import type { StudentQuestion } from "@/lib/student-questions-core";
 import { sourceHost } from "@/lib/student-reading-view";
-import { readingPath } from "@/lib/reading-routes";
+import { readingPath, readingsHomePath } from "@/lib/reading-routes";
 import { getPublishedReading, loadStudentQuestions } from "@/lib/student-readings";
 import { elapsedMs, instanceAgeMs, logPageReady, monotonicNow, pageRequestKind } from "@/lib/timing-log";
 import { MAX_TRIES } from "@/lib/validate-answers";
@@ -104,8 +105,11 @@ export default async function StudentQuestionsPage({ params }: Props) {
         {stage ? stageAnnouncement(stage) : ""}
       </p>
 
+      {/* Says "Your questions are ready." when the wait refreshes into them. */}
+      <QuestionsArrived ready={view.kind === "questions"} focusId="questions-heading" />
+
       <section aria-labelledby="questions-heading" className="flex flex-col gap-5">
-        <h2 id="questions-heading" className="text-2xl font-bold tracking-tight text-ink-950">
+        <h2 id="questions-heading" tabIndex={-1} className="text-2xl font-bold tracking-tight text-ink-950 outline-none">
           Your questions
         </h2>
 
@@ -153,6 +157,10 @@ export default async function StudentQuestionsPage({ params }: Props) {
           </div>
         )}
       </section>
+
+      <Link href={readingsHomePath("class")} className={`${backLink} self-start`}>
+        {READINGS_HOME_LABEL}
+      </Link>
     </div>
   );
 }

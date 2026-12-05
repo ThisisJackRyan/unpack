@@ -6,9 +6,18 @@ import { card, primaryButtonLarge } from "@/components/ui";
 import { WritingQuestions } from "@/components/writing-questions";
 import { LimitNotice } from "@/components/limit-notice";
 import { isNextRedirect } from "@/components/answer-form-state";
-import { canRetry, nextPollStep, type PollView, type QuestionsStatus } from "@/lib/questions-poll";
+import {
+  canRetry,
+  capView,
+  nextPollStep,
+  POLL_CAP_MS,
+  SLOW_MESSAGE,
+  waitAnnouncement,
+  type PollView,
+  type QuestionsStatus,
+} from "@/lib/questions-poll";
 
-export const SLOW_MESSAGE = "This is taking longer than usual.";
+export { SLOW_MESSAGE };
 
 // Page 2 while the questions aren't saved yet: "Writing your questions…"
 // while it asks the server (`check`, a bound server action) on the
@@ -17,11 +26,21 @@ export const SLOW_MESSAGE = "This is taking longer than usual.";
 // shows its note instead, with Try again where that can help (`check`
 // with retry, which starts another write; still idempotent). Checking
 // also starts the write if nothing had (a deep link to this page).
+//
+// The "taking longer" note comes from a timer started with each wait, so
+// it shows at POLL_CAP_MS even while an ask is still running (the first
+// ask can be the one doing the write). An answer that lands after that
+// still counts: ready refreshes into the form, a failure shows its note.
+//
+// Screen readers: one live region stays mounted and says each settled
+// view once (waitAnnouncement). Try again moves focus to the wait itself,
+// since the button it was on goes away while the next ask runs.
 export function QuestionsWait({ check }: { check: (retry: boolean) => Promise<QuestionsStatus> }) {
   const router = useRouter();
   const [view, setView] = useState<PollView>({ kind: "waiting" });
   // Each wait: the page opening (no retry), then each Try again.
   const [wait, setWait] = useState({ id: 0, retry: false });
+  const regionRef = useRef<HTMLDivElement>(null);
   // The latest action, without restarting the wait when the page
   // re-renders with a new one.
   const checkRef = useRef(check);
@@ -35,6 +54,12 @@ export function QuestionsWait({ check }: { check: (retry: boolean) => Promise<Qu
     const started = Date.now();
     let asked = 0;
     let retry = wait.retry;
+    let capped = false;
+    const cap = setTimeout(() => {
+      capped = true;
+      clearTimeout(timer);
+      setView(capView);
+    }, POLL_CAP_MS);
     const ask = async () => {
       let status: QuestionsStatus | null = null;
       try {
@@ -47,7 +72,8 @@ export function QuestionsWait({ check }: { check: (retry: boolean) => Promise<Qu
       retry = false;
       if (stopped) return;
       asked += 1;
-      const step = nextPollStep(status, Date.now() - started, asked);
+      const step = nextPollStep(status, capped ? POLL_CAP_MS : Date.now() - started, asked);
+      if (step.nextDelayMs === null) clearTimeout(cap);
       setView(step.view);
       // Ready: the server render now has the questions. Not found: its 404.
       if (step.view.kind === "ready" || step.view.kind === "not_found") router.refresh();
@@ -57,6 +83,7 @@ export function QuestionsWait({ check }: { check: (retry: boolean) => Promise<Qu
     return () => {
       stopped = true;
       clearTimeout(timer);
+      clearTimeout(cap);
     };
   }, [router, wait]);
 
@@ -66,6 +93,7 @@ export function QuestionsWait({ check }: { check: (retry: boolean) => Promise<Qu
       onClick={() => {
         setView({ kind: "waiting" });
         setWait((w) => ({ id: w.id + 1, retry: true }));
+        regionRef.current?.focus();
       }}
       className={`${primaryButtonLarge} self-start`}
     >
@@ -73,6 +101,19 @@ export function QuestionsWait({ check }: { check: (retry: boolean) => Promise<Qu
     </button>
   ) : null;
 
+  return (
+    <div ref={regionRef} tabIndex={-1} className="flex flex-col gap-5 rounded-3xl outline-none">
+      <p aria-live="polite" className="sr-only">
+        {waitAnnouncement(view)}
+      </p>
+      <WaitView view={view} tryAgain={tryAgain} />
+    </div>
+  );
+}
+
+// The visible part. Its notes are plain text: the live region above reads
+// them out.
+function WaitView({ view, tryAgain }: { view: PollView; tryAgain: React.ReactNode }) {
   switch (view.kind) {
     case "waiting":
     case "ready":
@@ -80,7 +121,7 @@ export function QuestionsWait({ check }: { check: (retry: boolean) => Promise<Qu
       return <WritingQuestions />;
     case "slow":
       return (
-        <div role="status" className="flex flex-col items-start gap-5">
+        <div className="flex flex-col items-start gap-5">
           <p className="text-lg font-medium text-ink-700">{SLOW_MESSAGE}</p>
           {tryAgain}
         </div>
@@ -88,7 +129,7 @@ export function QuestionsWait({ check }: { check: (retry: boolean) => Promise<Qu
     case "failed":
       return (
         <div className={`${card} flex flex-col items-start gap-5 p-6`}>
-          <p role="status" className="text-lg text-ink-700">
+          <p className="text-lg text-ink-700">
             {view.message}
           </p>
           {tryAgain}
@@ -97,7 +138,9 @@ export function QuestionsWait({ check }: { check: (retry: boolean) => Promise<Qu
     case "limit":
       return (
         <div className="flex flex-col items-start gap-5">
-          <LimitNotice large>{view.message}</LimitNotice>
+          <LimitNotice large announce={false}>
+            {view.message}
+          </LimitNotice>
           {tryAgain}
         </div>
       );
@@ -105,7 +148,7 @@ export function QuestionsWait({ check }: { check: (retry: boolean) => Promise<Qu
       // Coming back later is the fix, so no Try again.
       return (
         <div className={`${card} flex flex-col items-start gap-5 p-6`}>
-          <p role="status" className="text-lg text-ink-700">
+          <p className="text-lg text-ink-700">
             {view.message}
           </p>
         </div>

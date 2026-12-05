@@ -137,7 +137,7 @@ export default async function ReadingPage({ params, searchParams }: Props) {
               questionCount: questions.length,
             })}
             writingInBackground={
-              shared && background.writing ? { retryAfterMs: PENDING_RETRY_AFTER_MS, maxTries: PENDING_MAX_REFRESHES } : null
+              shared && background.writing ? { capMs: PENDING_MAX_REFRESHES * PENDING_RETRY_AFTER_MS } : null
             }
             backgroundError={
               background.error
