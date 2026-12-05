@@ -7,38 +7,35 @@ import { AnswerReview } from "@/components/answer-parts";
 import { Banner } from "@/components/banner";
 import { PassCelebration } from "@/components/celebration";
 import { SelfAnswerForm } from "@/components/reading-answer-form";
-import { LimitNotice } from "@/components/limit-notice";
-import { NoCopyText } from "@/components/no-copy";
-import { TrimmedNote } from "@/components/trimmed-note";
-import { PendingRefresh, RetryButton } from "@/components/refresh";
+import { QuestionsWait } from "@/components/questions-wait";
+import { REREAD_LABEL } from "@/components/reread-label";
 import { MetaLine } from "@/components/meta-line";
-import { backLink, card, primaryButtonLarge, secondaryButtonLarge } from "@/components/ui";
+import { backLink, primaryButtonLarge, secondaryButtonLarge } from "@/components/ui";
 import { requireSelfLearner } from "@/lib/account";
-import { requestRetryClock } from "@/lib/request-time-zone";
 import { gradeLevelLabel } from "@/lib/grade-levels";
 import { questionCountLabel } from "@/lib/question-modes";
 import { soloAnnouncement, soloStage, type SoloStage } from "@/lib/self-answers-core";
-import { selfQuestionsView } from "@/lib/self-questions-core";
-import { getSelfQuestionsTimed, getSelfReading, loadSelfProgress } from "@/lib/self-readings";
+import { readingPath } from "@/lib/reading-routes";
+import { getSelfReading, loadSelfProgress, readSelfQuestions } from "@/lib/self-readings";
 import type { StudentQuestion } from "@/lib/student-questions-core";
-import { PENDING_MAX_REFRESHES, readingParagraphs, sourceHost } from "@/lib/student-reading-view";
+import { sourceHost } from "@/lib/student-reading-view";
 import {
   elapsedMs,
   instanceAgeMs,
   logPageReady,
   monotonicNow,
-  pageReadySource,
   pageRequestKind,
   type PageReadySource,
 } from "@/lib/timing-log";
 import { MAX_TRIES } from "@/lib/validate-answers";
-import { AllowanceLimit } from "../../allowance";
-import { submitSelfAnswersAction } from "./actions";
+import { selfQuestionsStatusAction, submitSelfAnswersAction } from "../actions";
 
-// The first open writes the questions (QUESTION_WRITE_DEADLINE_MS, 110s,
-// at the latest), and the answer check runs in this page's server action
-// (EFFORT_CHECK_DEADLINE_MS, 60s): the student reading page's budget (see
-// there).
+// Page 2 of a self-learner's reading: the questions. It renders the saved
+// set straight away, or waits for it (QuestionsWait), which also starts
+// the write if nothing has. The answer check runs in this page's server
+// action (EFFORT_CHECK_DEADLINE_MS, 60s) and a write the status action
+// starts is bounded by QUESTION_WRITE_DEADLINE_MS (110s): the class
+// questions page's budget (see there).
 export const maxDuration = 150;
 
 type Props = { params: Promise<{ readingId: string }> };
@@ -47,15 +44,15 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { readingId } = await params;
   const account = await requireSelfLearner();
   const reading = await getSelfReading(account.id, readingId);
-  return { title: reading ? reading.title : "Reading" };
+  return { title: reading ? `Questions: ${reading.title}` : "Questions" };
 }
 
-// The self-learner's reading: the student read view (copy and paste
-// blocked), their own questions, answers with the effort check and nudges,
+// The self-learner's questions: answers with the effort check and nudges,
 // 3 tries. A pass is done; after the last try (or every check) they see
 // the nudges and move on. No note to a teacher, no challenge. Owner only:
-// another account's reading is a 404.
-export default async function SelfReadingPage({ params }: Props) {
+// another account's reading is a 404. "Reread the passage" goes back to
+// page 1, and unsent answers are kept in the browser (answer-drafts.ts).
+export default async function SelfQuestionsPage({ params }: Props) {
   const started = monotonicNow();
   const { readingId } = await params;
   const account = await requireSelfLearner();
@@ -76,22 +73,18 @@ export default async function SelfReadingPage({ params }: Props) {
     notFound();
   }
 
-  const { result, generated, questionsMs } = await getSelfQuestionsTimed(account.id, reading.id);
-  const clock = await requestRetryClock();
-  const view = selfQuestionsView(result, clock);
-  const source = pageReadySource(view, "self", generated);
-  if (view.kind === "not_found") {
-    await logReady(source, questionsMs);
-    notFound();
-  }
-  const stage = view.kind === "questions" ? soloStage(await loadSelfProgress(account.id, reading.id)) : null;
-  await logReady(source, questionsMs);
+  // A read only: never waits on the model.
+  const questionsStarted = monotonicNow();
+  const questions = await readSelfQuestions(account.id, reading.id);
+  const questionsMs = elapsedMs(questionsStarted);
+  const stage = questions.length > 0 ? soloStage(await loadSelfProgress(account.id, reading.id)) : null;
+  await logReady(questions.length > 0 ? "cached" : "pending", questionsMs);
   const host = sourceHost(reading.sourceUrl);
 
   return (
     <div className="flex flex-col gap-8">
-      <Link href="/learn" className={`${backLink} self-start text-lg`}>
-        <span aria-hidden="true">←</span> Back to your reading
+      <Link href={readingPath("self", reading.id)} className={`${backLink} self-start text-lg`}>
+        <span aria-hidden="true">←</span> {REREAD_LABEL}
       </Link>
 
       <div className="flex flex-col gap-2">
@@ -104,17 +97,6 @@ export default async function SelfReadingPage({ params }: Props) {
         </h1>
       </div>
 
-      <article aria-labelledby="reading-title" className={`${card} px-6 py-8 sm:px-12 sm:py-12`}>
-        {reading.bodyTrimmed && <TrimmedNote className="mb-6" />}
-        <NoCopyText className="flex max-w-[65ch] flex-col gap-7 text-xl leading-[1.85] text-ink-900 sm:text-[1.375rem]">
-          {readingParagraphs(reading.bodyText).map((p, i) => (
-            <p key={i} className="break-words whitespace-pre-line">
-              {p}
-            </p>
-          ))}
-        </NoCopyText>
-      </article>
-
       {/* Stays mounted while the stage changes, so a screen reader hears the
           result of a check. */}
       <p aria-live="polite" className="sr-only">
@@ -126,51 +108,14 @@ export default async function SelfReadingPage({ params }: Props) {
           Your questions
         </h2>
 
-        {view.kind === "questions" && stage && (
+        {stage ? (
           <>
-            <SoloQuestions readingId={reading.id} accountId={account.id} questions={view.questions} stage={stage} />
+            <SoloQuestions readingId={reading.id} accountId={account.id} questions={questions} stage={stage} />
             {stage.kind !== "answer" && <ClearAnswerDrafts mode="self" readingId={reading.id} ownerId={account.id} />}
           </>
-        )}
-
-        {view.kind === "pending" && (
-          <PendingRefresh retryAfterMs={view.retryAfterMs} maxTries={PENDING_MAX_REFRESHES} />
-        )}
-
-        {/* This reading's questions failed before, so it gave its weekly
-            slot back, and every slot is in use now. */}
-        {result.status === "limit_reached" && (
-          <div className="flex flex-col items-start gap-5">
-            <AllowanceLimit state={result.state} now={clock.now} timeZone={clock.timeZone} utcLabel={clock.utcLabel} />
-            <RetryButton />
-          </div>
-        )}
-
-        {/* The question limit: a break, not an error. */}
-        {view.kind === "throttled" && (
-          <div className="flex flex-col items-start gap-5">
-            <LimitNotice large>{view.message}</LimitNotice>
-            <RetryButton />
-          </div>
-        )}
-
-        {view.kind === "error" && (
-          <div className={`${card} flex flex-col items-start gap-5 p-6`}>
-            <p aria-live="polite" className="text-lg text-ink-700">
-              {view.message}
-            </p>
-            <RetryButton />
-          </div>
-        )}
-
-        {/* Question writing is unavailable: coming back later is the fix,
-            so no Try again. */}
-        {view.kind === "unavailable" && (
-          <div className={`${card} flex flex-col items-start gap-5 p-6`}>
-            <p role="status" className="text-lg text-ink-700">
-              {view.message}
-            </p>
-          </div>
+        ) : (
+          // Not saved yet: wait for it (and start it if nothing has).
+          <QuestionsWait check={selfQuestionsStatusAction.bind(null, reading.id)} />
         )}
       </section>
     </div>

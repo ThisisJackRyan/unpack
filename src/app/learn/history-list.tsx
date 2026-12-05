@@ -4,6 +4,7 @@ import { SelfResultBadge } from "@/components/self-result-badge";
 import { OpenBook } from "@/components/illustrations";
 import { card, focusRing, primaryButtonLarge } from "@/components/ui";
 import { EMPTY_STATE_COPY, type EmptyStateScreen, type HistoryItem } from "@/lib/self-history";
+import { selfReadingHref } from "@/lib/reading-routes";
 
 // The self-learner's readings, newest first: title, a meta line (date, level,
 // and "2 of 3 done" while in progress; only the parts present), and
@@ -14,7 +15,7 @@ export function HistoryList({ items }: { items: HistoryItem[] }) {
       {items.map((item) => (
         <li key={item.id}>
           <Link
-            href={`/learn/r/${item.id}`}
+            href={selfReadingHref(item.id, item.result)}
             className={`${card} flex min-h-20 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-6 py-5 transition-colors hover:border-primary-300 hover:bg-primary-50 ${focusRing}`}
           >
             <span className="flex min-w-0 flex-col gap-1">

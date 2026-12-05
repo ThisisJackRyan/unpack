@@ -22,8 +22,7 @@ import {
   browserDraftStorage,
   clearDrafts,
   clearNoteDraft,
-  loadDrafts,
-  pruneDrafts,
+  restoreDrafts,
   saveDraft,
   withDrafts,
   type DraftOwner,
@@ -109,12 +108,8 @@ export function AnswerForm({ action, questions, tryNumber, maxTries, extraTry, p
   // drafts go over the prefill, and older tries' drafts are dropped (that
   // check saved), as are expired drafts on this device.
   useEffect(() => {
-    const storage = browserDraftStorage();
-    const owner = { mode, readingId, ownerId };
-    pruneDrafts(storage);
-    clearDrafts(storage, owner, tryNumber);
     const ids = questionIds.split(",");
-    const saved = loadDrafts(storage, { ...owner, tryNumber }, ids);
+    const saved = restoreDrafts(browserDraftStorage(), { mode, readingId, ownerId, tryNumber }, ids);
     // eslint-disable-next-line react-hooks/set-state-in-effect -- a one-time restore from browser storage
     if (Object.keys(saved).length > 0) setView((v) => ({ ...v, values: withDrafts(v.values, saved, ids) }));
   }, [mode, readingId, ownerId, tryNumber, questionIds]);

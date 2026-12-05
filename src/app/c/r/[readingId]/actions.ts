@@ -13,6 +13,13 @@ import { withRetryAt } from "@/lib/local-time";
 import { requestRetryClock } from "@/lib/request-time-zone";
 import { safeErrorFields, type SafeErrorFields } from "@/lib/safe-error-fields";
 import { ANSWERS_FIX_MESSAGE, answerEntries } from "@/lib/validate-answers";
+import type { QuestionsStatus } from "@/lib/questions-poll";
+import { sharedQuestionsStatus, studentQuestionsStatus } from "@/lib/questions-status";
+import { questionsPath } from "@/lib/reading-routes";
+import { listSharedQuestions } from "@/lib/shared-questions-db";
+import { ensureStudentQuestions } from "@/lib/student-questions";
+import { getPublishedReading } from "@/lib/student-readings";
+import { elapsedMs, logAnswerCheck, monotonicNow } from "@/lib/timing-log";
 import { TIMED_OUT_STATE, type AnswerFormState, type ChallengeFormState } from "./form-state";
 
 // Safe fields only (safe-error-fields.ts): a query error's message can
@@ -21,9 +28,10 @@ function logError(where: string, fields: SafeErrorFields, readingId: string) {
   console.error(where, { ...fields, readingId });
 }
 
-// The page and the class home both show the new state.
+// The questions page (where the answers and the note are) and the class
+// home both show the new state.
 function refresh(readingId: string) {
-  revalidatePath(`/c/r/${readingId}`);
+  revalidatePath(questionsPath("class", readingId));
   revalidatePath("/c");
 }
 
@@ -55,7 +63,15 @@ async function checkAnswers(readingId: string, formData: FormData, preCheck: Abo
   // but filling the outage window), so don't start one.
   if (!isQuestionWritingConfigured()) return { message: CHECK_FAILED_MESSAGE };
 
+  const started = monotonicNow();
   const result = await submitAnswers(session.student.id, readingId, answerEntries(formData.entries()), { preCheck });
+  logAnswerCheck({
+    readingId,
+    path: "class",
+    outcome: result.status,
+    passed: result.status === "checked" ? result.passed : undefined,
+    durationMs: elapsedMs(started),
+  });
   // A saved try, or the page may have moved on: show where things stand.
   if (refreshesPage(result)) refresh(readingId);
   switch (result.status) {
@@ -113,4 +129,25 @@ export async function sendChallengeAction(
   // "busy": a check is still running in another tab. The form stays, with
   // the note, and asks to wait a minute.
   return { error: challengeMessage(result) };
+}
+
+// Page 2's wait (QuestionsWait): where the questions stand, starting the
+// write if nothing has, or another one when `retry` (Try again). Idempotent
+// however often it is called (see ensureStudentQuestionsWith): one claim,
+// one model call. Never throws, except Next's redirect (no session): a
+// failed lookup is "pending", so the page asks again, up to its cap.
+export async function questionsStatusAction(readingId: string, retry: boolean): Promise<QuestionsStatus> {
+  const session = await getStudentSession();
+  if (!session) redirect("/join");
+  try {
+    const reading = await getPublishedReading(session.class.id, readingId);
+    if (!reading) return { kind: "not_found" };
+    if (reading.questionMode === "shared") return sharedQuestionsStatus((await listSharedQuestions(reading.id)).length);
+    const result = await ensureStudentQuestions(reading.id, session.student.id, { retry: retry === true });
+    return studentQuestionsStatus(result, await requestRetryClock());
+  } catch (error) {
+    unstable_rethrow(error);
+    logError("questionsStatusAction: status failed", safeErrorFields(error), readingId);
+    return { kind: "pending" };
+  }
 }

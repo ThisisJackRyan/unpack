@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import { headers } from "next/headers";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { LimitNotice } from "@/components/limit-notice";
-import { NoCopyText } from "@/components/no-copy";
-import { backLink, card, focusRing, secondaryButton } from "@/components/ui";
+import { QuestionsWait } from "@/components/questions-wait";
+import { REREAD_LABEL } from "@/components/reread-label";
+import { backLink, card } from "@/components/ui";
 import { questionCountLabel } from "@/lib/question-modes";
 import {
   answerStage,
@@ -18,31 +18,32 @@ import {
 import { loadReadingProgress } from "@/lib/reading-progress-db";
 import { getStudentSession, requireStudentSession } from "@/lib/student-auth";
 import type { StudentQuestion } from "@/lib/student-questions-core";
-import { PENDING_MAX_REFRESHES, readingParagraphs, sourceHost } from "@/lib/student-reading-view";
-import { requestRetryClock } from "@/lib/request-time-zone";
-import { getPublishedReading, loadStudentReading } from "@/lib/student-readings";
+import { sourceHost } from "@/lib/student-reading-view";
+import { readingPath } from "@/lib/reading-routes";
+import { getPublishedReading, loadStudentQuestions } from "@/lib/student-readings";
 import { elapsedMs, instanceAgeMs, logPageReady, monotonicNow, pageRequestKind } from "@/lib/timing-log";
 import { MAX_TRIES } from "@/lib/validate-answers";
-import { sendChallengeAction, submitAnswersAction } from "./actions";
+import { questionsStatusAction, sendChallengeAction, submitAnswersAction } from "../actions";
 import { ClearAnswerDrafts } from "@/components/answer-form";
 import { ClassAnswerForm } from "@/components/reading-answer-form";
 import { AnswerReview } from "@/components/answer-parts";
 import { Banner } from "@/components/banner";
 import { PassCelebration } from "@/components/celebration";
-import { ChallengeForm } from "./challenge-form";
-import { PendingRefresh, RetryButton } from "@/components/refresh";
+import { ChallengeForm } from "../challenge-form";
+import { RetryButton } from "@/components/refresh";
 import { MetaLine } from "@/components/meta-line";
 import { StudentReadingStatusBadge } from "@/components/student-reading-status-badge";
 
-// A student's first open of a unique per student reading writes their set,
-// which QUESTION_WRITE_DEADLINE_MS (110s, in src/lib/ai/settings.ts) ends
-// at the latest, attempts and retries included. 150 leaves room for the
-// lookups and the commit, the same budget as the teacher reading page. The
-// answer check runs in this page's server action, and its deadline
-// (EFFORT_CHECK_DEADLINE_MS, 60s, every model call and retry included)
-// fits well inside it too, so a slow check ends as "timed_out", not as a
-// stopped function. Over 60s needs Fluid compute on Vercel Hobby (up to
-// 300s); src/lib/function-budget.test.ts checks these numbers.
+// Page 2 of a class reading: the questions, answers and results. It
+// renders the saved set straight away; a per-student set that isn't saved
+// yet shows "Writing your questions…" and asks for it (QuestionsWait),
+// which also starts the write if page 1 didn't. The answer check runs in
+// this page's server action, and its deadline (EFFORT_CHECK_DEADLINE_MS,
+// 60s, every model call and retry included) fits well inside this budget,
+// as does a write the status action starts (QUESTION_WRITE_DEADLINE_MS,
+// 110s), so a slow one ends as "timed_out", not as a stopped function.
+// Over 60s needs Fluid compute on Vercel Hobby (up to 300s);
+// src/lib/function-budget.test.ts checks these numbers.
 export const maxDuration = 150;
 
 type Props = { params: Promise<{ readingId: string }> };
@@ -51,27 +52,19 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { readingId } = await params;
   const session = await getStudentSession();
   const reading = session && (await getPublishedReading(session.class.id, readingId));
-  return { title: reading ? reading.title : "Reading" };
+  return { title: reading ? `Questions: ${reading.title}` : "Questions" };
 }
 
-// The read view (copy and paste blocked, see src/lib/anti-copy.ts), then
-// the questions: answer boxes and one check for all of them, up to 3 tries
-// (and EFFORT_CHECK_LIMIT checks), then a note to the teacher. A passed
-// reading shows its passing answers.
-//
-// On lg+ screens the passage and the questions sit side by side, the page
-// widening past the student column (StudentShell's max-w-2xl) and the
-// passage scrolling on its own, so the answer boxes stay in reach. Narrow
-// screens keep them stacked, with "Go to questions" and "Back to reading"
-// anchors between the two: plain links, so they work without JS, and their
-// targets take focus (tabIndex) with a visible ring while targeted.
-const jumpTargetFocus = "scroll-mt-6 target:focus:outline-3 target:focus:outline-offset-2 target:focus:outline-primary-600";
-
-export default async function StudentReadingPage({ params }: Props) {
+// The questions: answer boxes and one check for all of them, up to 3
+// tries (and EFFORT_CHECK_LIMIT checks), then a note to the teacher. A
+// passed reading shows its passing answers. "Reread the passage" goes back
+// to page 1; unsent answers are kept in the browser (answer-drafts.ts), so
+// they are all still here on the way back.
+export default async function StudentQuestionsPage({ params }: Props) {
   const started = monotonicNow();
   const { readingId } = await params;
   const session = await requireStudentSession();
-  const { reading, view, timing } = await loadStudentReading(session, readingId, {}, await requestRetryClock());
+  const { reading, view, timing } = await loadStudentQuestions(session, readingId);
   const logReady = async () =>
     logPageReady({
       readingId: reading?.id,
@@ -93,12 +86,9 @@ export default async function StudentReadingPage({ params }: Props) {
   await logReady();
 
   return (
-    <div
-      id="student-reading-page"
-      className="flex flex-col gap-8 lg:ml-[calc(50%-min(40rem,50vw-1.5rem))] lg:w-[min(80rem,100vw-3rem)]"
-    >
-      <Link href="/c" className={`${backLink} self-start text-lg`}>
-        <span aria-hidden="true">←</span> <span className="break-words">Back to {session.class.name}</span>
+    <div className="flex flex-col gap-8">
+      <Link href={readingPath("class", reading.id)} className={`${backLink} self-start text-lg`}>
+        <span aria-hidden="true">←</span> {REREAD_LABEL}
       </Link>
 
       <div className="flex flex-col gap-2">
@@ -108,114 +98,61 @@ export default async function StudentReadingPage({ params }: Props) {
         </h1>
       </div>
 
-      <div className="flex flex-col gap-8 lg:grid lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] lg:items-start lg:gap-10">
-        {/* On lg+, its own scroll box beside the questions: focusable, so the
-            keyboard can scroll it too. */}
-        <article
-          id="reading"
-          aria-labelledby="reading-title"
-          tabIndex={0}
-          className={`${card} px-6 py-8 sm:px-12 sm:py-12 lg:sticky lg:top-6 lg:max-h-[calc(100dvh-3rem)] lg:overflow-y-auto lg:px-10 ${focusRing} ${jumpTargetFocus}`}
-        >
-          <a href="#questions-heading" className={`${secondaryButton} mb-7 lg:hidden`}>
-            Go to questions <span aria-hidden="true">↓</span>
-          </a>
-          <NoCopyText className="flex max-w-[65ch] flex-col gap-7 text-xl leading-[1.85] text-ink-900 sm:text-[1.375rem]">
-            {readingParagraphs(reading.bodyText).map((p, i) => (
-              <p key={i} className="break-words whitespace-pre-line">
-                {p}
-              </p>
-            ))}
-          </NoCopyText>
-        </article>
+      {/* Stays mounted while the stage changes, so a screen reader hears the
+          result of a check or a sent note. */}
+      <p aria-live="polite" className="sr-only">
+        {stage ? stageAnnouncement(stage) : ""}
+      </p>
 
-        <div className="flex flex-col gap-8">
-          {/* Stays mounted while the stage changes, so a screen reader hears the
-              result of a check or a sent note. */}
-          <p aria-live="polite" className="sr-only">
-            {stage ? stageAnnouncement(stage) : ""}
-          </p>
+      <section aria-labelledby="questions-heading" className="flex flex-col gap-5">
+        <h2 id="questions-heading" className="text-2xl font-bold tracking-tight text-ink-950">
+          Your questions
+        </h2>
 
-          <section aria-labelledby="questions-heading" className="flex flex-col gap-5">
-            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-              <h2
-                id="questions-heading"
-                tabIndex={-1}
-                className={`rounded-lg text-2xl font-bold tracking-tight text-ink-950 ${jumpTargetFocus}`}
-              >
-                Your questions
-              </h2>
-              <a href="#reading" className={`${backLink} lg:hidden`}>
-                <span aria-hidden="true">↑</span> Back to reading
-              </a>
-            </div>
-
-            {view.kind === "questions" && stage && (
-              <>
-                {/* Right after the last try or check, with no note yet: the
-                    note is next (the class home says the same), and the teacher
-                    can also give one more try; the note box stays below. Once
-                    a note is sent: the class home's badge, Waiting for your
-                    teacher. */}
-                {stageStatus(stage) === "waiting" ? (
-                  <div className="flex flex-col gap-1">
-                    <p className="text-2xl font-bold text-ink-950">{SEND_NOTE_LEAD}</p>
-                    <p className="text-lg text-ink-700">{TEACHER_CAN_GIVE_TRY}</p>
-                  </div>
-                ) : (
-                  stageWaitsForTeacher(stage) && (
-                    <div className="self-start">
-                      <StudentReadingStatusBadge audience="student" status={stageStatus(stage)} />
-                    </div>
-                  )
-                )}
-                <QuestionsStage readingId={reading.id} studentId={session.student.id} questions={view.questions} stage={stage} />
-                {stage.kind !== "answer" && (
-                  <ClearAnswerDrafts
-                    mode="class"
-                    readingId={reading.id}
-                    ownerId={session.student.id}
-                    keepNote={stage.kind === "out_of_tries" || stage.kind === "check_limit"}
-                  />
-                )}
-              </>
-            )}
-
-            {view.kind === "pending" && (
-              <PendingRefresh retryAfterMs={view.retryAfterMs} maxTries={PENDING_MAX_REFRESHES} />
-            )}
-
-            {/* Limits, not errors: amber notes. */}
-            {view.kind === "limit_reached" && <LimitNotice large>{view.message}</LimitNotice>}
-
-            {(view.kind === "calls_used_up" || view.kind === "throttled") && (
-              <div className="flex flex-col items-start gap-5">
-                <LimitNotice large>{view.message}</LimitNotice>
-                <RetryButton />
+        {view.kind === "questions" && stage && (
+          <>
+            {/* Right after the last try or check, with no note yet: the
+                note is next (the class home says the same), and the teacher
+                can also give one more try; the note box stays below. Once
+                a note is sent: the class home's badge, Waiting for your
+                teacher. */}
+            {stageStatus(stage) === "waiting" ? (
+              <div className="flex flex-col gap-1">
+                <p className="text-2xl font-bold text-ink-950">{SEND_NOTE_LEAD}</p>
+                <p className="text-lg text-ink-700">{TEACHER_CAN_GIVE_TRY}</p>
               </div>
+            ) : (
+              stageWaitsForTeacher(stage) && (
+                <div className="self-start">
+                  <StudentReadingStatusBadge audience="student" status={stageStatus(stage)} />
+                </div>
+              )
             )}
+            <QuestionsStage readingId={reading.id} studentId={session.student.id} questions={view.questions} stage={stage} />
+            {stage.kind !== "answer" && (
+              <ClearAnswerDrafts
+                mode="class"
+                readingId={reading.id}
+                ownerId={session.student.id}
+                keepNote={stage.kind === "out_of_tries" || stage.kind === "check_limit"}
+              />
+            )}
+          </>
+        )}
 
-            {view.kind === "error" && (
-              <div className={`${card} flex flex-col items-start gap-5 p-6`}>
-                <p aria-live="polite" className="text-lg text-ink-700">
-                  {view.message}
-                </p>
-                <RetryButton />
-              </div>
-            )}
+        {/* Not saved yet: wait for it (and start it if nothing has). */}
+        {view.kind === "pending" && <QuestionsWait check={questionsStatusAction.bind(null, reading.id)} />}
 
-            {/* Question writing is unavailable: coming back later is the fix,
-                so no Try again. */}
-            {view.kind === "unavailable" && (
-              <div className={`${card} flex flex-col items-start gap-5 p-6`}>
-                <p role="status" className="text-lg text-ink-700">
-                  {view.message}
-                </p>
-              </div>
-            )}
-          </section>
-        </div>
-      </div>
+        {/* A shared set that is empty: something changed underneath. */}
+        {view.kind === "error" && (
+          <div className={`${card} flex flex-col items-start gap-5 p-6`}>
+            <p aria-live="polite" className="text-lg text-ink-700">
+              {view.message}
+            </p>
+            <RetryButton />
+          </div>
+        )}
+      </section>
     </div>
   );
 }

@@ -9,6 +9,7 @@ import { questionCountLabel } from "@/lib/question-modes";
 import type { StudentReadingListItem } from "@/lib/reading-progress";
 import { listReadingsWithStatus } from "@/lib/reading-progress-db";
 import { getStudentSession, requireStudentSession } from "@/lib/student-auth";
+import { classReadingHref } from "@/lib/reading-routes";
 
 export async function generateMetadata(): Promise<Metadata> {
   const session = await getStudentSession();
@@ -69,7 +70,7 @@ function ReadingCard({ reading }: { reading: StudentReadingListItem }) {
   return (
     <li>
       <Link
-        href={`/c/r/${reading.id}`}
+        href={classReadingHref(reading.id, reading.status)}
         className={`${card} flex min-h-20 items-center justify-between gap-4 px-6 py-5 transition-colors hover:border-primary-300 hover:bg-primary-50 ${focusRing}`}
       >
         <span className="flex min-w-0 flex-col gap-1">
