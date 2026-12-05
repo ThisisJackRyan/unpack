@@ -32,8 +32,14 @@
 //    what happened and the Generate button works again.
 //
 // The release only clears this token's claim, so a holder that lost its
-// claim to a stale takeover changes nothing. Save itself is guarded by
-// the empty-set and fingerprint checks either way.
+// claim to a stale takeover changes nothing. Save is guarded by the claim
+// token too (writeSetStatements with claimToken), on top of the empty-set
+// and fingerprint checks, so a holder that lost its claim saves nothing.
+//
+// The background write refreshes questions_claimed_at (only while it
+// still holds the token) right before its model call: the claim was made
+// before the create action answered, so this gives the write the whole
+// CLAIM_STALE_SECONDS from when it actually starts.
 
 import { QUESTION_ERROR_MESSAGES, type QuestionErrorKind } from "./ai/errors";
 import type { Statement } from "./link-rate-limit";
@@ -116,6 +122,18 @@ where id = $1::uuid and class_id = $2::uuid and questions_claim_token = $4::uuid
   };
 }
 
+// Restarts this token's claim clock (the background write, as it starts).
+// Applied when it returns a row; none means the claim was taken over.
+export function sharedRefreshStatement(ref: ReadingRef, token: string): Statement {
+  return {
+    text: `update readings set questions_claimed_at = now()
+where id = $1::uuid and class_id = $2::uuid and questions_claim_token = $4::uuid
+  and exists (select 1 from classes c where c.id = $2::uuid and c.teacher_id = $3::uuid)
+returning id`,
+    params: [ref.readingId, ref.classId, ref.teacherId, token],
+  };
+}
+
 // What the reading page needs about the claim: whether a write is running
 // now (a live claim), and the last background failure.
 export type SharedGenerationState = { writing: boolean; error: SharedGenerationError | null };
@@ -169,6 +187,10 @@ export async function startSharedGeneration(deps: SharedGenerationDeps, requireE
 
 export type SharedWriteDeps = {
   release: (token: string, error: SharedGenerationError | null) => Promise<void>;
+  // sharedRefreshStatement: false when this token no longer holds the
+  // claim. Optional; a refresh that throws doesn't stop the write (the
+  // save is token-guarded either way).
+  refresh?: (token: string) => Promise<boolean>;
   write: () => Promise<string[]>;
   // writeSetStatements: false when refused (the reading changed or was
   // published meanwhile).
@@ -183,6 +205,17 @@ export type SharedWriteResult = "saved" | "changed" | { error: QuestionErrorKind
 // Steps 3 and 4, for a token startSharedGeneration claimed. Never throws:
 // it runs in after(), where nobody would hear about it.
 export async function runSharedGeneration(token: string, deps: SharedWriteDeps): Promise<SharedWriteResult> {
+  if (deps.refresh) {
+    let held = true;
+    try {
+      held = await deps.refresh(token);
+    } catch (error) {
+      deps.onError?.(error);
+    }
+    // Taken over (a stale claim): another write owns the set now, so no
+    // model call and nothing to release.
+    if (!held) return "changed";
+  }
   let result: SharedWriteResult;
   try {
     const prompts = await deps.write();

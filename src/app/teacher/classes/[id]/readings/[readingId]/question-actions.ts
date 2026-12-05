@@ -33,6 +33,7 @@ import {
   deleteSharedQuestion,
   listSharedQuestions,
   publishReading,
+  saveClaimedQuestionSet,
   saveQuestionSet,
   updateSharedQuestion,
 } from "@/lib/shared-questions-db";
@@ -255,7 +256,12 @@ async function runQuestionAction(
   const mode = intent === "generate" ? "generate" : "replace";
   let saved: boolean;
   try {
-    saved = await saveQuestionSet(ref, fingerprint, written, mode);
+    // A set write saves only while it still holds the claim: if it went
+    // stale and another write took it over, this one changes nothing (the
+    // old set stays, for Regenerate all) and says the reading changed.
+    saved = claimToken
+      ? await saveClaimedQuestionSet(ref, fingerprint, written, mode, claimToken)
+      : await saveQuestionSet(ref, fingerprint, written, mode);
   } finally {
     await release();
   }

@@ -9,6 +9,7 @@ import {
   sharedClaimStatements,
   sharedGenerationErrorMessage,
   sharedGenerationState,
+  sharedRefreshStatement,
   sharedReleaseStatement,
   startSharedGeneration,
   type SharedClaimOutcome,
@@ -169,6 +170,82 @@ describe("runSharedGeneration (the background write)", () => {
     });
     assert.equal(result, "saved");
     assert.equal(logged.length, 1);
+  });
+});
+
+describe("runSharedGeneration: restarting the claim clock as the background write starts", () => {
+  it("refreshes first, then writes, saves and releases", async () => {
+    const { state, deps } = fakeReading();
+    const start = await startSharedGeneration(deps);
+    if (start.status !== "claimed") throw new Error("unclaimed");
+    const order: string[] = [];
+    state.now = 30; // the page rendered, after() starts
+    const result = await runSharedGeneration(start.token, {
+      release: deps.release,
+      refresh: async (token) => {
+        order.push("refresh");
+        if (state.token !== token) return false;
+        state.claimedAt = state.now;
+        return true;
+      },
+      write: async () => {
+        order.push("write");
+        return ["A?"];
+      },
+      save: async () => {
+        order.push("save");
+        return true;
+      },
+      errorKind: () => "failed",
+    });
+    assert.equal(result, "saved");
+    assert.deepEqual(order, ["refresh", "write", "save"]);
+    assert.equal(state.token, null);
+  });
+
+  it("a claim already taken over: no model call, no release", async () => {
+    const { state } = fakeReading();
+    state.token = "the-new-holder";
+    let wrote = false;
+    let released = false;
+    const result = await runSharedGeneration("old", {
+      release: async () => {
+        released = true;
+      },
+      refresh: async (token) => state.token === token,
+      write: async () => {
+        wrote = true;
+        return ["A?"];
+      },
+      save: async () => true,
+      errorKind: () => "failed",
+    });
+    assert.equal(result, "changed");
+    assert.equal(wrote, false);
+    assert.equal(released, false);
+    assert.equal(state.token, "the-new-holder");
+  });
+
+  it("a refresh that throws is logged and the write goes on", async () => {
+    const logged: unknown[] = [];
+    const result = await runSharedGeneration("tok", {
+      release: async () => {},
+      refresh: async () => Promise.reject(new Error("db")),
+      write: async () => ["A?"],
+      save: async () => true,
+      errorKind: () => "failed",
+      onError: (e) => logged.push(e),
+    });
+    assert.equal(result, "saved");
+    assert.equal(logged.length, 1);
+  });
+
+  it("the refresh statement only touches this token's claim", () => {
+    const st = sharedRefreshStatement(REF, "tok");
+    assert.match(st.text, /set questions_claimed_at = now\(\)/);
+    assert.match(st.text, /questions_claim_token = \$4::uuid/);
+    assert.match(st.text, /returning id/);
+    assert.deepEqual(st.params, ["r1", "c1", "t1", "tok"]);
   });
 });
 

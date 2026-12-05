@@ -11,13 +11,14 @@ import {
   runSharedGeneration,
   sharedClaimOutcome,
   sharedClaimStatements,
+  sharedRefreshStatement,
   sharedReleaseStatement,
   startSharedGeneration,
   type SharedGenerationError,
   type SharedStart,
   type SharedWriteResult,
 } from "./shared-generation";
-import { bodyMd5, saveQuestionSet } from "./shared-questions-db";
+import { bodyMd5, saveClaimedQuestionSet } from "./shared-questions-db";
 import type { ReadingRef } from "./shared-questions";
 import { questionsGenerateReporter, type GenerateIntent } from "./timing-log";
 
@@ -55,7 +56,8 @@ export function claimSharedGeneration(
 export type SharedWriteInput = { bodyText: string; gradeLevel: GradeLevel; questionCount: number };
 
 // Writes and saves a first set for a claimed token, then releases the
-// claim. For after(): never throws, logs safe fields only, and each write
+// claim. It first restarts the claim's clock (and stops if the claim was
+// taken over), and saves only while it still holds the token. For after(): never throws, logs safe fields only, and each write
 // logs questions.generate.
 export function writeClaimedSharedSet(
   ref: ReadingRef,
@@ -65,6 +67,7 @@ export function writeClaimedSharedSet(
 ): Promise<SharedWriteResult> {
   return runSharedGeneration(token, {
     release: (t, error) => releaseSharedClaim(ref, t, error),
+    refresh: async (t) => ((await neonExecutor([sharedRefreshStatement(ref, t)]))[0]?.length ?? 0) > 0,
     write: () =>
       writeQuestionSet(
         getQuestionModel(),
@@ -72,11 +75,12 @@ export function writeClaimedSharedSet(
         { onReport: questionsGenerateReporter({ readingId: ref.readingId, mode: "shared", intent }) },
       ),
     save: (prompts) =>
-      saveQuestionSet(
+      saveClaimedQuestionSet(
         ref,
         { bodyMd5: bodyMd5(input.bodyText), gradeLevel: input.gradeLevel, questionCount: input.questionCount },
         prompts,
         "generate",
+        token,
       ),
     errorKind: questionErrorKind,
     onError: (error) =>
