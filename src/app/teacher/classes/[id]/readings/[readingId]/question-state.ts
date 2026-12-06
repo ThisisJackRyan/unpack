@@ -81,8 +81,13 @@ export const PUBLISH_READY_HINT = "Publishing shows it to the class and locks th
 // publishes only with its whole set and while no questions are being
 // written (`writing`: a Generate, Regenerate all or single question
 // running in this panel, or a write holding the reading's claim in the
-// background); the hint says which. The server refuses the same cases
-// (checkPublish and publishStatements).
+// background); the hint says which. The server (checkPublish and
+// publishStatements) refuses a missing or partial set and any write that
+// holds the claim: Generate, Regenerate all, and the background write. A
+// single question's Regenerate takes no claim, so only this panel's UI
+// holds Publish back for it; a single Regenerate in another tab isn't
+// covered, which is harmless, since its save is refused once the reading
+// is published (updateSharedQuestion only writes to a draft).
 export function publishGate(input: {
   mode: "shared" | "per_student";
   questionCount: number;

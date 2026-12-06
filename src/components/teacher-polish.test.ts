@@ -69,6 +69,13 @@ describe("C5 teacher reading page buttons", () => {
     assert.match(row, /col-start-2 row-start-1 flex gap-2 justify-self-end sm:row-start-2 sm:justify-self-start/);
     assert.doesNotMatch(row, /flex-wrap/);
   });
+
+  test("phones: the number's line is as tall as the buttons only while they show", () => {
+    const number = card.slice(card.indexOf("<li"), card.indexOf("<QuestionNumber"));
+    assert.match(number, /\$\{editing \? "" : "min-h-12 sm:min-h-0"\}/);
+    assert.equal(number.match(/min-h-12/g)?.length, 1);
+    assert.equal(minHeightPx("min-h-12"), 48);
+  });
 });
 
 describe("C5 teacher text matches the student side", () => {

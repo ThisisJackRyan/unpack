@@ -150,7 +150,9 @@ export function QuestionsPanel({
   const hasSet = questions.length > 0;
   // Questions being written: here (Generate, Regenerate all, one question)
   // or in the background ("Create & generate", another tab). Publish waits
-  // for them, and says why (publishGate); the server refuses it too.
+  // for them, and says why (publishGate). The server refuses it too while a
+  // write holds the claim; a single Regenerate takes none, so for that one
+  // the wait is this panel's only.
   const { canPublish, hint: publishHint } = publishGate({
     mode,
     questionCount,
@@ -505,8 +507,12 @@ function QuestionCard({
     // line, and the question gets the card's full width below. From sm up:
     // the number on the left, the question, then the labeled buttons. The
     // DOM order (number, question, actions) is the reading order either way.
+    // While editing there are no buttons, so the number's line on phones
+    // shrinks to the number and the edit form starts right under it.
     <li className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-3 rounded-2xl border border-ink-200 bg-white p-4 shadow-xs">
-      <div className="col-start-1 row-start-1 flex min-h-12 items-center sm:row-span-2 sm:min-h-0 sm:items-start">
+      <div
+        className={`col-start-1 row-start-1 flex items-center sm:row-span-2 sm:items-start ${editing ? "" : "min-h-12 sm:min-h-0"}`}
+      >
         <QuestionNumber n={question.position} />
       </div>
       <div className="col-span-2 row-start-2 flex min-w-0 flex-col gap-3 sm:col-span-1 sm:col-start-2 sm:row-start-1">
