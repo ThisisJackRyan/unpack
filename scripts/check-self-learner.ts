@@ -20,8 +20,12 @@
 //     stops at the allowance (no 6th reading) instead of cycling slots.
 //     After the wait, a kept reading gets its questions on the slot it
 //     held, with no second slot.
-// (d) The window rolls: backdated to 7 days minus a minute it still
-//     blocks; with the oldest just past 7 days, exactly one more fits.
+// (d) The window rolls: backdated to 168 hours minus a minute it still
+//     blocks; with the oldest just past 168 hours, exactly one more fits.
+//     The window is a fixed 168 hours (SELF_LEARNER_WINDOW_HOURS, bound
+//     as make_interval(hours => ...)), the same as the app's SQL and its
+//     next-free math, never interval '7 days' (calendar days in the
+//     session's zone, 167 or 169 hours across a DST change).
 // (e) Solo flow: 3 failed tries, then moved on (a 4th is out_of_tries),
 //     with zero challenge rows anywhere for it; a passing answer marks
 //     another reading passed; --submits parallel submits save one try.
@@ -88,7 +92,7 @@ import {
   EFFORT_GIVEN_BACK_WINDOW_LIMIT,
   EFFORT_GIVEN_BACK_WINDOW_MINUTES,
 } from "@/lib/submit-answers-core";
-import { allowanceFor } from "@/lib/self-allowance";
+import { allowanceFor, SELF_LEARNER_WINDOW_HOURS } from "@/lib/self-allowance";
 import { QUESTION_GENERATION_LIMIT } from "@/lib/question-rate-limit";
 import {
   createSelfReading,
@@ -134,6 +138,8 @@ const BODY = "Mia walked to the river after the storm and found a fox. ".repeat(
 const PROMPTS = ["Why did Mia go to the river?", "What did the fox do?", "What do you think, and why?"];
 const PREFIXES = ["test_self_new", "test_self_a", "test_self_b", "test_self_c", "test_self_d", "test_self_teacher", "test_self_gone", "test_self_kept", "test_self_create", "test_self_token", "test_self_token2", "test_self_k"];
 const FREE = allowanceFor("free");
+// The window in hours, always bound as a parameter of make_interval.
+const WINDOW_HOURS = SELF_LEARNER_WINDOW_HOURS;
 
 const sql = getSql();
 const failures: string[] = [];
@@ -332,27 +338,27 @@ async function checkAllowance() {
   check(state.remaining === 0 && state.nextFreeAt !== null, `allowance shows 0 left with a next free time (${state.nextFreeAt?.toISOString()})`);
 
   console.log("\n== (d) ROLLING WINDOW ==");
-  // Spread the 5 over the week, the oldest 7 days minus a minute old.
+  // Spread the 5 over the week, the oldest 168 hours minus a minute old.
   await sql`
-    update self_readings set created_at = now() - interval '7 days' + interval '1 minute' + (n.i * interval '1 hour')
+    update self_readings set created_at = now() - make_interval(hours => ${WINDOW_HOURS}::int) + interval '1 minute' + (n.i * interval '1 hour')
     from (select id, row_number() over (order by id) - 1 as i from self_readings where account_id = ${aId}) n
     where self_readings.id = n.id`;
   const blocked = await createSelfReading(aId, draft(100));
-  check(blocked.status === "limit_reached", `at 7 days minus a minute it still blocks: ${blocked.status}`);
+  check(blocked.status === "limit_reached", `at 168 hours minus a minute it still blocks: ${blocked.status}`);
   if (blocked.status === "limit_reached") {
     const minutes = ((blocked.state.nextFreeAt?.getTime() ?? 0) - Date.now()) / 60_000;
     check(minutes > 0 && minutes <= 1.5, `...and the next one frees up in about a minute (${minutes.toFixed(2)} min)`);
   }
   await sql`
-    update self_readings set created_at = now() - interval '7 days' - interval '1 minute'
+    update self_readings set created_at = now() - make_interval(hours => ${WINDOW_HOURS}::int) - interval '1 minute'
     where id = (select id from self_readings where account_id = ${aId} order by created_at limit 1)`;
   const freed = await Promise.all([createSelfReading(aId, draft(101)), createSelfReading(aId, draft(102)), createSelfReading(aId, draft(103))]);
   check(
     freed.filter((o) => o.status === "created").length === 1,
-    `past 7 days exactly one frees up (3 at once: ${freed.map((o) => o.status).join(", ")})`,
+    `past 168 hours exactly one frees up (3 at once: ${freed.map((o) => o.status).join(", ")})`,
   );
   const inWindow = await one<{ n: number }>(sql`
-    select count(*)::int as n from self_readings where account_id = ${aId} and created_at > now() - interval '7 days'`);
+    select count(*)::int as n from self_readings where account_id = ${aId} and created_at > now() - make_interval(hours => ${WINDOW_HOURS}::int)`);
   check(inWindow.n === FREE.readings, `...leaving ${inWindow.n} in the window`);
 }
 
@@ -399,7 +405,7 @@ async function checkFailedGenerations() {
 
   // Free exactly one slot (the oldest held reading leaves the window), then
   // race 3 Try agains on released readings against 3 creates.
-  await sql`update self_readings set created_at = now() - interval '8 days' where id = ${held[0]}`;
+  await sql`update self_readings set created_at = now() - make_interval(hours => ${WINDOW_HOURS + 24}::int) where id = ${held[0]}`;
   const raced = await Promise.all([
     ...failed.slice(0, 3).map((id) => getOrCreateSelfQuestions(cId, id, { write: counting })),
     ...[1, 2, 3].map((i) => createSelfReading(cId, draft(100 + i))),
@@ -407,7 +413,7 @@ async function checkFailedGenerations() {
   const won = raced.filter((r) => r.status === "ready" || r.status === "created").length;
   const nowHeld = await one<{ n: number }>(sql`
     select count(*)::int as n from self_readings
-    where account_id = ${cId} and slot_released_at is null and created_at > now() - interval '7 days'`);
+    where account_id = ${cId} and slot_released_at is null and created_at > now() - make_interval(hours => ${WINDOW_HOURS}::int)`);
   check(
     won === 1 && nowHeld.n === FREE.readings,
     `one free slot, 3 Try agains and 3 creates at once: exactly ${won} got it, ${nowHeld.n} slots held (${raced.map((r) => r.status).join(", ")})`,
@@ -497,7 +503,7 @@ async function checkRateLimitedKeepsSlot() {
   const later = await getOrCreateSelfQuestions(dId, created[0], { write: counting });
   const held = await one<{ n: number }>(sql`
     select count(*)::int as n from self_readings
-    where account_id = ${dId} and slot_released_at is null and created_at > now() - interval '7 days'`);
+    where account_id = ${dId} and slot_released_at is null and created_at > now() - make_interval(hours => ${WINDOW_HOURS}::int)`);
   check(
     later.status === "ready" && writes === 1 && held.n === FREE.readings,
     `after the wait, Try again: ${later.status}, ${writes} model call, ${held.n} slots held (no second slot)`,
