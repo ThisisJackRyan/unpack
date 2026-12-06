@@ -26,6 +26,9 @@ import { DeleteReadingButton } from "./delete-reading";
 import { deleteReadingAction, raiseCapAction } from "./reading-actions";
 import { questionAction } from "./question-actions";
 import { GENERATE_FLAG, shouldAutoGenerate } from "./question-state";
+import { sharedGenerationErrorMessage, sharedGenerationState } from "@/lib/shared-generation";
+import { PENDING_RETRY_AFTER_MS } from "@/lib/student-questions-core";
+import { PENDING_MAX_REFRESHES } from "@/lib/student-reading-view";
 import { QuestionNumber, QuestionsPanel, QuestionText } from "./questions-panel";
 
 // Server actions on this page call the model, which
@@ -54,6 +57,9 @@ export default async function ReadingPage({ params, searchParams }: Props) {
   const paragraphs = reading.bodyText.split(/\n{2,}/);
   const shared = reading.questionMode === "shared";
   const questions = shared ? await listSharedQuestions(reading.id) : [];
+  // A set write running now (the one "Create & generate" started in the
+  // background, or another tab's), and the last background failure.
+  const background = sharedGenerationState(reading, new Date());
   // Sets exist only once students open a published per-student reading.
   const perStudentPublished = !shared && reading.status === "published";
   const teacher = await getOrCreateTeacher();
@@ -130,6 +136,14 @@ export default async function ReadingPage({ params, searchParams }: Props) {
               mode: reading.questionMode,
               questionCount: questions.length,
             })}
+            writingInBackground={
+              shared && background.writing ? { capMs: PENDING_MAX_REFRESHES * PENDING_RETRY_AFTER_MS } : null
+            }
+            backgroundError={
+              background.error
+                ? { message: sharedGenerationErrorMessage(background.error), limit: background.error === "rate_limited" }
+                : null
+            }
           />
         ) : (
           <div className="flex flex-col gap-6">

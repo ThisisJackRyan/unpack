@@ -438,8 +438,8 @@ describe("stageStatus", () => {
     }
   });
 
-  it("the class reading page leads with the note when waiting, the badge once sent, and keeps the note box in both stages", () => {
-    const page = readFileSync(new URL("../app/c/r/[readingId]/page.tsx", import.meta.url), "utf8");
+  it("the class questions page leads with the note when waiting, the badge once sent, and keeps the note box in both stages", () => {
+    const page = readFileSync(new URL("../app/c/r/[readingId]/questions/page.tsx", import.meta.url), "utf8");
     assert.match(
       page,
       /\{stageStatus\(stage\) === "waiting" \? \(\s*<div className="flex flex-col gap-1">\s*<p className="text-2xl font-bold text-ink-950">\{SEND_NOTE_LEAD\}<\/p>\s*<p className="text-lg text-ink-700">\{TEACHER_CAN_GIVE_TRY\}<\/p>\s*<\/div>\s*\) : \(\s*stageWaitsForTeacher\(stage\) && \(\s*<div className="self-start">\s*<StudentReadingStatusBadge audience="student" status=\{stageStatus\(stage\)\} \/>/,

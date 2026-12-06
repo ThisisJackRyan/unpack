@@ -140,3 +140,32 @@ export function logPageReady(
     write,
   );
 }
+
+// answers.check, once per answer check that reached the check itself (the
+// session and setup passed), from the class and self-learner answer
+// actions: the same shape as questions.generate. outcome is the submit
+// result's status ("checked", "busy", "timed_out", ...), passed only for a
+// checked try. durationMs covers the whole check: the lookups, the claim,
+// the model call, and the save. Never the answers.
+export function logAnswerCheck(
+  fields: {
+    readingId: string;
+    path: "class" | "self";
+    outcome: string;
+    passed?: boolean;
+    durationMs: number;
+  },
+  write?: LineWriter,
+): void {
+  logEvent(
+    "answers.check",
+    {
+      readingId: fields.readingId,
+      path: fields.path,
+      outcome: fields.outcome,
+      passed: fields.passed,
+      durationMs: fields.durationMs,
+    },
+    write,
+  );
+}

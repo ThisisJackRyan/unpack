@@ -42,12 +42,16 @@ describe("the trimmed note's text and where it shows", () => {
 
   test("the teacher's reading page and the self-learner's reading page show it, from the flag", () => {
     assert.match(read("app/teacher/classes/[id]/readings/[readingId]/page.tsx"), /\{reading\.bodyTrimmed && <TrimmedNote \/>\}/);
-    assert.match(read("app/learn/r/[readingId]/page.tsx"), /\{reading\.bodyTrimmed && <TrimmedNote className="mb-6" \/>\}/);
+    // The self-learner's passage page passes the flag to ReadingPassage,
+    // which shows the note above the text.
+    assert.match(read("app/learn/r/[readingId]/page.tsx"), /trimmed=\{reading\.bodyTrimmed\}/);
+    assert.match(read("components/reading-passage.tsx"), /\{trimmed && <TrimmedNote \/>\}/);
   });
 
   test("class students never see it", () => {
-    const page = read("app/c/r/[readingId]/page.tsx");
+    const page = read("app/c/r/[readingId]/page.tsx") + read("app/c/r/[readingId]/questions/page.tsx");
     assert.equal(page.includes("TrimmedNote"), false);
+    assert.equal(page.includes("trimmed="), false);
     assert.equal(page.includes("bodyTrimmed"), false);
     assert.equal(page.includes("TRIMMED_NOTE_MESSAGE"), false);
   });

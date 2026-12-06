@@ -184,6 +184,22 @@ export function pruneDrafts(storage: DraftStorage | null, now: number = Date.now
   }
 }
 
+// What the answer form does when it mounts (page 2 opening, including the
+// way back from "Reread the passage"): drop expired drafts on the device
+// and this owner's older tries' drafts (that check saved), then return
+// this try's drafts for the open questions. Nothing on the passage page
+// touches the drafts, so page 2 -> page 1 -> page 2 restores every box.
+export function restoreDrafts(
+  storage: DraftStorage | null,
+  scope: DraftScope,
+  questionIds: readonly string[],
+  now: number = Date.now(),
+): Record<string, string> {
+  pruneDrafts(storage, now);
+  clearDrafts(storage, { mode: scope.mode, readingId: scope.readingId, ownerId: scope.ownerId }, scope.tryNumber);
+  return loadDrafts(storage, scope, questionIds, now);
+}
+
 // The answer boxes' starting values: the page's prefill (the last try's
 // answers), with this try's drafts on top for the questions that can
 // still be edited. A draft is always newer than the prefill, because it
