@@ -27,7 +27,7 @@ const reads = [
   "select 1 -- for update\n",
   "select /* insert */ 1",
   "select /* nested /* delete */ comment */ 1",
-  "select now() - make_interval(days => $2::int)",
+  "select now() - make_interval(hours => $2::int)",
   "select r.id from readings r where r.slot_released_at is null and r.created_at > now()",
   "select exists (select 1 from classes where id = $1)",
   'select "set", "updated_at" from "t" where "t"."note" = \'delete from t\'',

@@ -31,8 +31,8 @@ const DRAFT: SelfReadingDraft = {
 };
 
 describe("allowanceFor", () => {
-  it("free is 5 readings per rolling 7 days, and every self-learner is on free for now", () => {
-    assert.deepEqual(FREE, { readings: 5, windowDays: 7 });
+  it("free is 5 readings per rolling 168 hours (7 days), and every self-learner is on free for now", () => {
+    assert.deepEqual(FREE, { readings: 5, windowHours: 168 });
     assert.equal(selfLearnerPlan(), "free");
   });
 });
@@ -41,16 +41,16 @@ describe("the rolling window", () => {
   const now = new Date("2026-10-27T15:00:00Z");
 
   it("counts a creation strictly inside 7 days; exactly 7 days old no longer counts", () => {
-    assert.equal(countsAt(new Date(now.getTime() - 7 * DAY + 1), now, 7), true);
-    assert.equal(countsAt(new Date(now.getTime() - 7 * DAY + 60_000), now, 7), true);
-    assert.equal(countsAt(new Date(now.getTime() - 7 * DAY), now, 7), false);
-    assert.equal(countsAt(new Date(now.getTime() - 7 * DAY - 1), now, 7), false);
-    assert.equal(countsAt(now, now, 7), true);
+    assert.equal(countsAt(new Date(now.getTime() - 7 * DAY + 1), now, 168), true);
+    assert.equal(countsAt(new Date(now.getTime() - 7 * DAY + 60_000), now, 168), true);
+    assert.equal(countsAt(new Date(now.getTime() - 7 * DAY), now, 168), false);
+    assert.equal(countsAt(new Date(now.getTime() - 7 * DAY - 1), now, 168), false);
+    assert.equal(countsAt(now, now, 168), true);
   });
 
   it("frees the next slot 7 days after the oldest one in the window", () => {
     const oldest = new Date("2026-10-21T09:30:00Z");
-    assert.equal(nextFreeAt(oldest, 7).toISOString(), "2026-10-28T09:30:00.000Z");
+    assert.equal(nextFreeAt(oldest, 168).toISOString(), "2026-10-28T09:30:00.000Z");
   });
 
   it("5 in the window: none left, next free from the oldest", () => {
@@ -132,8 +132,8 @@ describe("createSelfReadingStatements", () => {
     assert.match(insert.text, /where exists \(select 1 from teachers where id = \$1::uuid and role = 'self_learner'\)/);
     // Only readings that hold their slot count (a failed generation gives
     // its slot back).
-    assert.match(insert.text, /where account_id = \$1::uuid and slot_released_at is null\n    and created_at > now\(\) - make_interval\(days => \$7::int\)\) < \$8::int/);
-    assert.deepEqual(insert.params, [ID, "The fox", null, DRAFT.bodyText, "5", 3, 7, 5, false]);
+    assert.match(insert.text, /where account_id = \$1::uuid and slot_released_at is null\n    and created_at > now\(\) - make_interval\(hours => \$7::int\)\) < \$8::int/);
+    assert.deepEqual(insert.params, [ID, "The fox", null, DRAFT.bodyText, "5", 3, 168, 5, false]);
     // Never class or student tables.
     assert.equal(/\b(classes|students|readings r|from readings)\b/.test(insert.text), false);
   });
@@ -141,7 +141,7 @@ describe("createSelfReadingStatements", () => {
   it("then reads the window and the role for the outcome", () => {
     assert.match(after.text, /count\(\*\)::int as used, min\(created_at\) as oldest/);
     assert.match(after.text, /slot_released_at is null/);
-    assert.deepEqual(after.params, [ID, 7]);
+    assert.deepEqual(after.params, [ID, 168]);
   });
 });
 
