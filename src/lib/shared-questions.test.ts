@@ -10,6 +10,7 @@ import {
   lockDraftStatement,
   planDelete,
   PUBLISH_NEEDS_QUESTIONS_MESSAGE,
+  PUBLISH_WHILE_WRITING_MESSAGE,
   publishStatements,
   PUBLISHED_TITLE_ONLY_MESSAGE,
   READING_CHANGED_MESSAGE,
@@ -25,6 +26,7 @@ import {
   updateSharedQuestion,
 } from "./shared-questions-db";
 import { saveReadingEdit } from "./readings";
+import { CLAIM_STALE_SECONDS } from "./student-questions-core";
 
 const REF: ReadingRef = {
   readingId: "00000000-0000-4000-8000-00000000000a",
@@ -43,7 +45,7 @@ const ALL_WRITES: [string, Statement[]][] = [
   ["replace (claimed)", writeSetStatements(REF, FP, PROMPTS, "replace", TOKEN)],
   ["update", updateQuestionStatements(REF, Q, "New?")],
   ["delete", deleteQuestionStatements(REF, Q)],
-  ["publish", publishStatements(REF)],
+  ["publish", publishStatements(REF, 140)],
   ["edit", editReadingStatements(REF, { title: "T", bodyText: "x", gradeLevel: null, questionCount: 3, questionMode: "shared" })],
 ];
 
@@ -352,8 +354,42 @@ describe("checkPublish", () => {
     assert.deepEqual(checkPublish("per_student", 3, 0), { ok: true });
   });
 
+  it("refuses a shared reading while its questions are being written", () => {
+    assert.deepEqual(checkPublish("shared", 3, 0, true), { ok: false, error: PUBLISH_WHILE_WRITING_MESSAGE });
+    // Regenerate all on a full set: the count is right, the write is not done.
+    assert.deepEqual(checkPublish("shared", 3, 3, true), { ok: false, error: PUBLISH_WHILE_WRITING_MESSAGE });
+    assert.deepEqual(checkPublish("shared", 3, 3, false), { ok: true });
+    // A per-student reading never takes a set claim.
+    assert.deepEqual(checkPublish("per_student", 3, 0, true), { ok: true });
+    assert.doesNotMatch(PUBLISH_WHILE_WRITING_MESSAGE, /\u2014/);
+  });
+
+  it("publish statement refuses a shared reading with a live set claim, under the lock", () => {
+    const [lock, publish] = publishStatements(REF, CLAIM_STALE_SECONDS);
+    assert.deepEqual(lock, lockDraftStatement(REF));
+    assert.match(
+      publish.text,
+      /and \(r\.questions_claim_token is null or r\.questions_claimed_at < now\(\) - make_interval\(secs => \$4::int\)\)/,
+    );
+    assert.deepEqual(publish.params, [REF.readingId, REF.classId, REF.teacherId, CLAIM_STALE_SECONDS]);
+    // The claim check sits inside the shared branch: per-student publishes as before.
+    const perStudent = publish.text.indexOf("r.question_mode = 'per_student'");
+    const or = publish.text.indexOf("or (", perStudent);
+    assert.ok(perStudent > 0 && or > perStudent && publish.text.indexOf("questions_claim_token") > or);
+  });
+
+  it("publishReading passes the claim's stale time and reports a refusal", async () => {
+    let seen: Statement[] = [];
+    const refuse = async (statements: Statement[]) => {
+      seen = statements;
+      return statements.map(() => []);
+    };
+    assert.equal(await publishReading(REF, refuse), false);
+    assert.equal(seen[1].params[3], CLAIM_STALE_SECONDS);
+  });
+
   it("publish statement checks the count unless per-student", () => {
-    const [, publish] = publishStatements(REF);
+    const [, publish] = publishStatements(REF, CLAIM_STALE_SECONDS);
     assert.match(publish.text, /set status = 'published'/);
     assert.match(publish.text, /r\.question_mode = 'per_student'/);
     assert.match(publish.text, /\) = r\.question_count/);

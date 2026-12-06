@@ -69,6 +69,15 @@ export const dangerActionButton = actionButton
   .replace("hover:bg-ink-50", "hover:bg-danger-50 hover:text-danger-800")
   .replace(focusRing, dangerFocusRing);
 
+// The same buttons in a question card's compact row: square 48px icon
+// buttons on phones (so Edit, Regenerate and Delete fit on one line, each
+// with an aria-label naming the question), the labeled buttons from sm up.
+// The visible label goes in a span with compactActionLabel.
+const compact = (cls: string) => cls.replace("px-4", "w-12 px-0 sm:w-auto sm:px-4");
+export const compactActionButton = compact(actionButton);
+export const compactDangerActionButton = compact(dangerActionButton);
+export const compactActionLabel = "sr-only sm:not-sr-only";
+
 // A radio choice as a card (the reading form's Source and Question mode):
 // the real radio input stays visible at the start, and the chosen card
 // gets a primary border and tint. The focus ring goes on the whole card.

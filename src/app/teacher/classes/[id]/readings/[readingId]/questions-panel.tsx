@@ -21,7 +21,9 @@ import { LimitNotice } from "@/components/limit-notice";
 import { MetaLine } from "@/components/meta-line";
 import {
   actionButton,
-  dangerActionButton,
+  compactActionButton,
+  compactActionLabel,
+  compactDangerActionButton,
   dangerButton,
   focusRing,
   primaryButton,
@@ -32,6 +34,7 @@ import { WritingQuestions } from "@/components/writing-questions";
 import { PendingRefresh } from "@/components/refresh";
 import { WRITING_A_SAMPLE, WRITING_ONE_QUESTION, WRITING_QUESTIONS_TEACHER } from "@/components/writing-questions-text";
 import {
+  publishGate,
   QUESTION_MAX_LENGTH,
   type QuestionActionState,
   type QuestionIntent,
@@ -145,7 +148,15 @@ export function QuestionsPanel({
 
   const shared = mode === "shared";
   const hasSet = questions.length > 0;
-  const canPublish = !shared || questions.length === questionCount;
+  // Questions being written: here (Generate, Regenerate all, one question)
+  // or in the background ("Create & generate", another tab). Publish waits
+  // for them, and says why (publishGate); the server refuses it too.
+  const { canPublish, hint: publishHint } = publishGate({
+    mode,
+    questionCount,
+    questions: questions.length,
+    writing: busy("generate") || busy("regenerate_all") || busy("regenerate_one") || writingInBackground !== null,
+  });
 
   return (
     <div className="flex flex-col gap-6">
@@ -209,31 +220,38 @@ export function QuestionsPanel({
         ) : writingInBackground && !hasSet ? (
           <PendingRefresh capMs={writingInBackground.capMs} label={WRITING_QUESTIONS_TEACHER} />
         ) : hasSet ? (
-          <ol className="flex flex-col gap-3" aria-label="Questions">
-            {questions.map((q) => (
-              <QuestionCard
-                key={`${q.id}-${q.prompt}`}
-                question={q}
-                role={questionRole(q.position, questionCount)}
-                editing={editingId === q.id}
-                onEdit={() => setEditingId(q.id)}
-                onCancel={() => {
-                  setEditingId(null);
-                  focusAfter.current = `edit-${q.id}`;
-                  // No action runs, so focus right away.
-                  requestAnimationFrame(() => document.getElementById(`edit-${q.id}`)?.focus());
-                }}
-                regenerating={busy("regenerate_one", q.id)}
-                saving={busy("update", q.id)}
-                deleting={busy("delete", q.id)}
-                disabled={pending}
-                canDelete={questions.length > 1}
-                error={cardError(q.id)}
-                dispatch={dispatch}
-                track={track}
-              />
-            ))}
-          </ol>
+          <>
+            {/* Another tab's Regenerate all: the set is being replaced. Wait
+                for it (so Publish comes back) above the current set. */}
+            {writingInBackground && (
+              <PendingRefresh capMs={writingInBackground.capMs} label={WRITING_QUESTIONS_TEACHER} />
+            )}
+            <ol className="flex flex-col gap-3" aria-label="Questions">
+              {questions.map((q) => (
+                <QuestionCard
+                  key={`${q.id}-${q.prompt}`}
+                  question={q}
+                  role={questionRole(q.position, questionCount)}
+                  editing={editingId === q.id}
+                  onEdit={() => setEditingId(q.id)}
+                  onCancel={() => {
+                    setEditingId(null);
+                    focusAfter.current = `edit-${q.id}`;
+                    // No action runs, so focus right away.
+                    requestAnimationFrame(() => document.getElementById(`edit-${q.id}`)?.focus());
+                  }}
+                  regenerating={busy("regenerate_one", q.id)}
+                  saving={busy("update", q.id)}
+                  deleting={busy("delete", q.id)}
+                  disabled={pending}
+                  canDelete={questions.length > 1}
+                  error={cardError(q.id)}
+                  dispatch={dispatch}
+                  track={track}
+                />
+              ))}
+            </ol>
+          </>
         ) : (
           <EmptyState
             title="No questions yet"
@@ -287,9 +305,7 @@ export function QuestionsPanel({
 
       <div className="flex flex-col gap-3 border-t border-ink-200 pt-6 sm:flex-row sm:items-center sm:justify-between">
         <p id="publish-hint" className="text-lg text-ink-700">
-          {canPublish
-            ? "Publishing shows it to the class and locks the questions."
-            : "Write the questions before you publish."}
+          {publishHint}
         </p>
         <ConfirmButton
           label="Publish"
@@ -353,6 +369,7 @@ function ConfirmButton({
   isPending,
   disabled,
   describedBy,
+  ariaLabel,
   buttonTitle,
   title,
   body,
@@ -365,10 +382,11 @@ function ConfirmButton({
   className,
 }: {
   label: ReactNode;
-  pendingLabel: string;
+  pendingLabel: ReactNode;
   isPending: boolean;
   disabled: boolean;
   describedBy?: string;
+  ariaLabel?: string;
   buttonTitle?: string;
   title: string;
   body: string;
@@ -388,6 +406,7 @@ function ConfirmButton({
         type="button"
         disabled={disabled}
         aria-describedby={describedBy}
+        aria-label={ariaLabel}
         title={buttonTitle}
         aria-haspopup="dialog"
         onClick={() => dialogRef.current?.showModal()}
@@ -462,6 +481,7 @@ function QuestionCard({
 }) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [length, setLength] = useState(question.prompt.length);
+  const n = question.position;
   const fieldId = `question-${question.id}`;
   const errorId = `${fieldId}-error`;
 
@@ -481,9 +501,15 @@ function QuestionCard({
   }
 
   return (
-    <li className="flex gap-4 rounded-2xl border border-ink-200 bg-white p-4 shadow-xs">
-      <QuestionNumber n={question.position} />
-      <div className="flex min-w-0 flex-1 flex-col gap-3">
+    // Phones: the number and a compact row of icon buttons share the top
+    // line, and the question gets the card's full width below. From sm up:
+    // the number on the left, the question, then the labeled buttons. The
+    // DOM order (number, question, actions) is the reading order either way.
+    <li className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-3 rounded-2xl border border-ink-200 bg-white p-4 shadow-xs">
+      <div className="col-start-1 row-start-1 flex min-h-12 items-center sm:row-span-2 sm:min-h-0 sm:items-start">
+        <QuestionNumber n={question.position} />
+      </div>
+      <div className="col-span-2 row-start-2 flex min-w-0 flex-col gap-3 sm:col-span-1 sm:col-start-2 sm:row-start-1">
         {regenerating ? (
           <WritingQuestions label={WRITING_ONE_QUESTION} announce={false} size="small" />
         ) : editing ? (
@@ -535,55 +561,66 @@ function QuestionCard({
             {error}
           </ErrorMessage>
         )}
-
-        {!editing && (
-          <div className="flex flex-wrap gap-2">
-            <button
-              id={`edit-${question.id}`}
-              type="button"
-              disabled={disabled}
-              onClick={onEdit}
-              className={actionButton}
-            >
-              <EditIcon />
-              Edit<span className="sr-only"> question {question.position}</span>
-            </button>
-            <IntentForm
-              intent="regenerate_one"
-              questionId={question.id}
-              dispatch={dispatch}
-              track={track}
-            >
-              <button type="submit" disabled={disabled} className={actionButton}>
-                <RetryIcon className="h-5 w-5" />
-                {regenerating ? "Writing…" : "Regenerate"}
-                <span className="sr-only"> question {question.position}</span>
-              </button>
-            </IntentForm>
-            <ConfirmButton
-              label={
-                <>
-                  <TrashIcon />
-                  Delete<span className="sr-only"> question {question.position}</span>
-                </>
-              }
-              pendingLabel="Deleting…"
-              isPending={deleting}
-              disabled={disabled || !canDelete}
-              buttonTitle={canDelete ? undefined : LAST_QUESTION_MESSAGE}
-              title="Delete this question?"
-              body="This can’t be undone."
-              confirmLabel="Delete"
-              confirmClassName={dangerButton}
-              intent="delete"
-              questionId={question.id}
-              dispatch={dispatch}
-              track={track}
-              className={dangerActionButton}
-            />
-          </div>
-        )}
       </div>
+
+      {!editing && (
+        <div className="col-start-2 row-start-1 flex gap-2 justify-self-end sm:row-start-2 sm:justify-self-start">
+          <button
+            id={`edit-${question.id}`}
+            type="button"
+            disabled={disabled}
+            onClick={onEdit}
+            aria-label={`Edit question ${n}`}
+            className={compactActionButton}
+          >
+            <EditIcon />
+            <span className={compactActionLabel}>Edit</span>
+          </button>
+          <IntentForm
+            intent="regenerate_one"
+            questionId={question.id}
+            dispatch={dispatch}
+            track={track}
+          >
+            <button
+              type="submit"
+              disabled={disabled}
+              aria-label={regenerating ? `Writing question ${n}` : `Regenerate question ${n}`}
+              className={compactActionButton}
+            >
+              <RetryIcon className="h-5 w-5" />
+              <span className={compactActionLabel}>{regenerating ? "Writing…" : "Regenerate"}</span>
+            </button>
+          </IntentForm>
+          <ConfirmButton
+            label={
+              <>
+                <TrashIcon />
+                <span className={compactActionLabel}>Delete</span>
+              </>
+            }
+            ariaLabel={deleting ? `Deleting question ${n}` : `Delete question ${n}`}
+            pendingLabel={
+              <>
+                <TrashIcon />
+                <span className={compactActionLabel}>Deleting…</span>
+              </>
+            }
+            isPending={deleting}
+            disabled={disabled || !canDelete}
+            buttonTitle={canDelete ? undefined : LAST_QUESTION_MESSAGE}
+            title="Delete this question?"
+            body="This can’t be undone."
+            confirmLabel="Delete"
+            confirmClassName={dangerButton}
+            intent="delete"
+            questionId={question.id}
+            dispatch={dispatch}
+            track={track}
+            className={compactDangerActionButton}
+          />
+        </div>
+      )}
     </li>
   );
 }

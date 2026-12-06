@@ -3,6 +3,9 @@ import { readdirSync, readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import {
   actionButton,
+  compactActionButton,
+  compactActionLabel,
+  compactDangerActionButton,
   dangerActionButton,
   optionCard,
   optionRadio,
@@ -29,15 +32,42 @@ describe("C5 teacher reading page buttons", () => {
     assert.ok(minHeightPx(dangerActionButton) >= 44, dangerActionButton);
   });
 
-  test("the question card uses those classes, and only Delete is red", () => {
+  test("the question card uses the compact row, and only Delete is red", () => {
     const edit = card.slice(card.indexOf("id={`edit-"), card.indexOf("<EditIcon"));
-    assert.match(edit, /className=\{actionButton\}/);
+    assert.match(edit, /className=\{compactActionButton\}/);
     const regenerate = card.slice(card.indexOf('intent="regenerate_one"'), card.indexOf("<RetryIcon"));
-    assert.match(regenerate, /className=\{actionButton\}/);
+    assert.match(regenerate, /className=\{compactActionButton\}/);
     const del = card.slice(card.indexOf("<ConfirmButton"));
-    assert.match(del, /className=\{dangerActionButton\}/);
-    assert.equal(card.match(/dangerActionButton/g)?.length, 1);
-    assert.ok(!actionButton.includes("danger"));
+    assert.match(del, /className=\{compactDangerActionButton\}/);
+    assert.equal(card.match(/compactDangerActionButton/g)?.length, 1);
+    assert.ok(!compactActionButton.includes("danger"));
+  });
+
+  test("phones: square icon buttons of at least 44px, labeled buttons from sm up", () => {
+    for (const cls of [compactActionButton, compactDangerActionButton]) {
+      assert.ok(minHeightPx(cls) >= 44, cls);
+      const width = Number(cls.match(/(?:^|\s)w-(\d+)\b/)?.[1]) * 4;
+      assert.ok(width >= 44, cls);
+      assert.match(cls, /\bsm:w-auto\b/);
+      assert.match(cls, /\bsm:px-4\b/);
+    }
+    // The visible word is hidden on phones only, never removed.
+    assert.equal(compactActionLabel, "sr-only sm:not-sr-only");
+    assert.equal(card.match(/className=\{compactActionLabel\}/g)?.length, 4);
+  });
+
+  test("each action's accessible name says which question", () => {
+    assert.match(card, /aria-label=\{`Edit question \$\{n\}`\}/);
+    assert.match(card, /`Regenerate question \$\{n\}`/);
+    assert.match(card, /`Writing question \$\{n\}`/);
+    assert.match(card, /ariaLabel=\{deleting \? `Deleting question \$\{n\}` : `Delete question \$\{n\}`\}/);
+    assert.match(panel, /aria-label=\{ariaLabel\}/);
+  });
+
+  test("the three actions share one row: beside the number on phones, under the question from sm up", () => {
+    const row = card.slice(card.indexOf("{!editing && ("), card.indexOf("id={`edit-"));
+    assert.match(row, /col-start-2 row-start-1 flex gap-2 justify-self-end sm:row-start-2 sm:justify-self-start/);
+    assert.doesNotMatch(row, /flex-wrap/);
   });
 });
 

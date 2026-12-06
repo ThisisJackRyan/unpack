@@ -23,6 +23,7 @@ import {
   checkPublish,
   LAST_QUESTION_MESSAGE,
   planDelete,
+  PUBLISH_WHILE_WRITING_MESSAGE,
   PUBLISHED_LOCKED_MESSAGE,
   QUESTIONS_EXIST_MESSAGE,
   READING_CHANGED_MESSAGE,
@@ -37,7 +38,7 @@ import {
   saveQuestionSet,
   updateSharedQuestion,
 } from "@/lib/shared-questions-db";
-import { SHARED_WRITING_MESSAGE } from "@/lib/shared-generation";
+import { SHARED_WRITING_MESSAGE, sharedGenerationState } from "@/lib/shared-generation";
 import { claimSharedGeneration, releaseSharedClaim } from "@/lib/shared-generation-db";
 import { getOrCreateTeacher } from "@/lib/teacher";
 import { questionsGenerateReporter } from "@/lib/timing-log";
@@ -147,9 +148,21 @@ async function runQuestionAction(
       return done("Question deleted.");
     }
     case "publish": {
-      const check = checkPublish(reading.questionMode, reading.questionCount, questions.length);
+      // Never while a set write holds the claim (the background write
+      // "Create & generate" started, or another tab's Generate or
+      // Regenerate all): the publish statement refuses it too, under the
+      // reading's lock, in case a write claims it after this read.
+      const writing = sharedGenerationState(reading, new Date()).writing;
+      const check = checkPublish(reading.questionMode, reading.questionCount, questions.length, writing);
       if (!check.ok) return fail(check.error);
-      if (!(await publishReading(ref))) return refused();
+      if (!(await publishReading(ref))) {
+        const again = await getReadingForTeacher(classId, readingId, teacher.id);
+        if (again?.reading.status === "draft" && shared && sharedGenerationState(again.reading, new Date()).writing) {
+          revalidatePath(`/teacher/classes/${classId}/readings/${readingId}`);
+          return fail(PUBLISH_WHILE_WRITING_MESSAGE);
+        }
+        return refused();
+      }
       return done("Published.");
     }
   }
