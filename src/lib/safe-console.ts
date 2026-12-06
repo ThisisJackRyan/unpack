@@ -39,7 +39,13 @@
 // - when the format string (the first argument, or assert's second) has
 //   a "%" and becomes REDACTED_TEXT, every other string argument too:
 //   they were its values ("createReading: TypeError: %s"), and Node
-//   prints them after it once its specifiers are gone.
+//   prints them after it once its specifiers are gone; so does any other
+//   argument a specifier of it takes (an object under %o, %O or %j, a
+//   number under %d);
+// - text longer than MAX_LOG_TEXT_LENGTH: cut before any rule reads it
+//   (and any word the cut lands in dropped), then cleaned, then marked
+//   with TRUNCATED_MARKER; and a whole line Node would print longer than
+//   that, cut the same way.
 // Other arguments (numbers, booleans, plain functions) are passed through.
 //
 // It never throws: a getter or proxy trap that throws, or a toString that
@@ -51,7 +57,7 @@
 // guard for a caught error is the lint rule (unpack/no-raw-error-log),
 // which keeps raw errors, and text taken from them, away from log calls.
 
-import { types } from "node:util";
+import { format, inspect, types } from "node:util";
 import { FIXED_ERROR_MESSAGES, safeErrorFields } from "./safe-error-fields";
 
 export const CONSOLE_METHODS = ["error", "warn", "log", "info", "debug", "trace", "dir", "assert"] as const;
@@ -60,6 +66,15 @@ export const REDACTED_TEXT = "[redacted: error text]";
 export const REDACTED_PART = "[redacted]";
 // The line printed when the console itself throws while formatting.
 export const UNLOGGABLE_LINE = "[redacted: unloggable log line]";
+
+// The longest text the rules below ever read, and the longest line the
+// wrapper prints. Longer text is cut first (see capLogText): the rules
+// read a long run with no spaces in quadratic time (100,000 characters
+// took about 40 seconds, holding up the whole server), and no useful log
+// line is that long.
+export const MAX_LOG_TEXT_LENGTH = 10_000;
+// Ends cut text. No rule below matches it, so it prints as it is.
+export const TRUNCATED_MARKER = "…[truncated]";
 
 // What stands in for a value that isn't printed: a class name (and a
 // size for a Map or Set), "TooDeep", or "Unloggable".
@@ -93,19 +108,25 @@ const FUNCTION_KEYS = new Set<PropertyKey>(["length", "name", "prototype", "argu
 const INDEX_PATTERN = /^(0|[1-9]\d*)$/;
 
 // The whole text is an error dump.
+//
+// Space at a line's start or end is matched as H below (whitespace but a
+// line break), not \s: under the m flag, \s* from each line start would run
+// on across every blank line after it, quadratic on text that is mostly
+// line breaks. It finds the same lines: one that \s* reaches across a
+// line break, H finds from the start of that last line.
 const DUMP_PATTERNS = [
   /Failed query:/,
   // A Postgres or Neon error's fields, as util.inspect or Next prints
   // them.
-  /^\s*(params|detail|hint|query|internalQuery|internalPosition|constraint|routine|sourceError):/m,
+  /^[^\S\r\n\u2028\u2029]*(params|detail|hint|query|internalQuery|internalPosition|constraint|routine|sourceError):/m,
   // Postgres's own where (a quoted value, or a PL/pgSQL or SQL context).
   // An app label such as "where: createReading" is kept.
-  /^\s*where:\s*(['"`]|.*\b(line \d+|PL\/pgSQL|SQL (statement|function))\b)/m,
+  /^[^\S\r\n\u2028\u2029]*where:\s*(['"`]|.*\b(line \d+|PL\/pgSQL|SQL (statement|function))\b)/m,
   // psql's and the server log's field lines.
-  /^\s*(DETAIL|HINT|CONTEXT|STATEMENT|QUERY):/m,
+  /^[^\S\r\n\u2028\u2029]*(DETAIL|HINT|CONTEXT|STATEMENT|QUERY):/m,
   /\[cause\]/,
   // A stack frame.
-  /^\s*at .+:\d+:\d+\)?\s*$/m,
+  /^[^\S\r\n\u2028\u2029]*at .+:\d+:\d+\)?[^\S\r\n\u2028\u2029]*$/m,
 ];
 
 // A database message that can echo a row's values or the input (Postgres
@@ -127,38 +148,72 @@ const DATABASE_MESSAGE_PATTERNS = [
   /\b(relation|column|function|type|role|database|schema|constraint|operator|index|sequence) "[^"]*" (does not exist|already exists)\b/i,
 ];
 
-// An error line: "SomeError: message" (or "Error [CODE]: message"),
+// An error line: "SomeError: message" (or "Error [CODE]: message", and
+// any whitespace after the colon: a tab, a newline, a no-break space),
 // what String(error) and a stack's first line look like, anywhere in a
 // line, so a labeled one counts too ("createReading: TypeError: ...",
 // "Uncaught TypeError: ...", "[createReading] RangeError: ...",
 // "createReading failed: TypeError: ..."). ERROR_MARK finds the error
-// class and its ": "; a line holding one is kept only when the whole line
-// is KEPT_ERROR_LINE: an optional "Uncaught ", an optional label that is a
-// plain code name, the class, and a message that is exactly
-// one of FIXED_ERROR_MESSAGES (safe-error-fields.ts). Anything else
-// redacts the whole text, however plain it looks: a name, a title, or a
-// reading's sentence is letters and commas too, and so is a label with a
-// space in it, or text after an allowed message.
+// class and its colon; text holding one is kept only when the whole text
+// (but for whitespace at its end) is one KEPT_ERROR_LINE: an optional
+// "Uncaught ", an optional label that is a plain code name, the class, ": "
+// and a message that is exactly one of FIXED_ERROR_MESSAGES
+// (safe-error-fields.ts). Anything else redacts the whole text, however
+// plain it looks: a name, a title, or a reading's sentence is letters and
+// commas too, and so is a label with a space in it, or text after an
+// allowed message, on its line or on the next.
 //
 // ERROR_MARK starts only where a run of letters starts, so it reads each
 // run once (no quadratic backtracking on a long word).
-const ERROR_MARK = /(?<![A-Za-z])[A-Za-z]*(?:Error|Exception)(?:\s\[[\w-]+\])?: /;
+const ERROR_MARK = /(?<![A-Za-z])[A-Za-z]*(?:Error|Exception)(?:\s\[[\w-]+\])?:\s/;
 // A label kept in front of an allowed message: a code name such as
 // createReading or questions.generate. A lowercase start, letters, "_"
 // and "." only, so not a capitalized name ("Maya"), and never digits (a
 // Clerk id, a token). Bounded, and it must end in ": ", so it can't
-// trade characters with the class after it.
+// trade characters with the class after it. No m flag: "." stops at a
+// line break and $ is the end of the text, so a second line never passes.
 const KEPT_ERROR_LINE = /^\s*(?:Uncaught )?(?:[a-z][A-Za-z_.]{0,79}: )?[A-Za-z]*(?:Error|Exception)(?:\s\[[\w-]+\])?: (.*)$/;
-// What ends a line for the rules above (as $ does under the m flag).
-const LINE_BREAK = /\r\n|[\n\r\u2028\u2029]/;
 
-// Parts of other text that are data: replaced, the rest kept.
-const PART_PATTERNS = [
-  // A URL or a connection string, and a bare www. host.
-  /\b[a-z][a-z0-9+.-]*:\/\/[^\s'"`<>]*/gi,
+// Characters an email's local part or domain can hold (as matched here).
+const EMAIL_PART = /[^\s@'"`<>(),;:]/;
+// An email from its "@": the domain, then the local part is found by
+// redactEmails, walking back from the "@".
+const EMAIL_AT = /@[^\s@'"`<>(),;:]+\.[A-Za-z]{2,}\b/g;
+
+// Each email (one or more EMAIL_PART characters, "@", a domain ending in
+// a dot and two or more letters) replaced by REDACTED_PART. The same
+// matches as the regex /[^\s@'"`<>(),;:]+@[^\s@'"`<>(),;:]+\.[A-Za-z]{2,}\b/g,
+// in linear time: that one, tried at each character of a long run with no
+// "@" (a long word, "a.a.a..."), reads on to the run's end every time.
+// The local part runs back from the "@" to the run's start, or to the end
+// of the email before it, as the regex's leftmost match would.
+function redactEmails(text: string): string {
+  let out = "";
+  let last = 0;
+  for (const match of text.matchAll(EMAIL_AT)) {
+    let start = match.index;
+    while (start > last && EMAIL_PART.test(text[start - 1])) start -= 1;
+    if (start === match.index) continue;
+    out += text.slice(last, start) + REDACTED_PART;
+    last = match.index + match[0].length;
+  }
+  return last === 0 ? text : out + text.slice(last);
+}
+
+// Parts of other text that are data: replaced, the rest kept. A rule here
+// must read text of MAX_LOG_TEXT_LENGTH in well under a few milliseconds:
+// none may read on to the end of a long run from each of its characters.
+const PART_PATTERNS: (RegExp | ((text: string) => string))[] = [
+  // A URL or a connection string, and a bare www. host. A scheme of up
+  // to 64 characters starts at a word start, as before; a longer run
+  // before "://" is matched from where the run starts. Unbounded,
+  // \b[a-z][a-z0-9+.-]* read on to the end of a long run from each word
+  // start in it ("a-a-a-..."). Every URL that caught is still caught, to
+  // the same end; a long run starting with a digit is now caught too.
+  /(?:\b[a-z][a-z0-9+.-]{0,63}|(?<![a-z0-9+.-])[a-z0-9+.-]{65,}):\/\/[^\s'"`<>]*/gi,
   /\bwww\.[^\s'"`<>]+/gi,
   // An email.
-  /[^\s@'"`<>(),;:]+@[^\s@'"`<>(),;:]+\.[A-Za-z]{2,}\b/g,
+  redactEmails,
   // An IPv4 address.
   /\b\d{1,3}(\.\d{1,3}){3}\b/g,
   // Credentials: a bearer token, a JWT, Stripe-like and webhook secrets,
@@ -173,24 +228,47 @@ const PART_PATTERNS = [
   // shorter one with a digit.
   /\b(user|sess|org|client|sms|idn|inv)_([A-Za-z0-9]{20,}|(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{10,})\b/g,
   // A hash or token: a long run of letters and digits (a uuid's parts
-  // are shorter), or a longer base64 run with mixed case and digits.
+  // are shorter), or a longer base64 run with mixed case and digits. The
+  // base64 one starts only where its run starts: a run that fails there
+  // fails at each later character too (its rest holds less), and trying
+  // each one read the rest of the run again.
   /\b(?=[A-Za-z0-9_]*\d)(?=[A-Za-z0-9_]*[A-Za-z])[A-Za-z0-9_]{24,}\b/g,
-  /(?=[A-Za-z0-9+/_-]*[a-z])(?=[A-Za-z0-9+/_-]*[A-Z])(?=[A-Za-z0-9+/_-]*\d)[A-Za-z0-9+/_-]{40,}={0,2}/g,
+  /(?<![A-Za-z0-9+/_-])(?=[A-Za-z0-9+/_-]*[a-z])(?=[A-Za-z0-9+/_-]*[A-Z])(?=[A-Za-z0-9+/_-]*\d)[A-Za-z0-9+/_-]{40,}={0,2}/g,
 ];
 
 function hasUnlistedErrorLine(text: string): boolean {
   if (!ERROR_MARK.test(text)) return false;
-  for (const line of text.split(LINE_BREAK)) {
-    if (!ERROR_MARK.test(line)) continue;
-    const message = KEPT_ERROR_LINE.exec(line)?.[1];
-    if (message === undefined || !FIXED_ERROR_MESSAGES.has(message)) return true;
+  const message = KEPT_ERROR_LINE.exec(text.trimEnd())?.[1];
+  return message === undefined || !FIXED_ERROR_MESSAGES.has(message);
+}
+
+const WHITESPACE = /\s/;
+
+// The first MAX_LOG_TEXT_LENGTH characters of the text, less room for
+// TRUNCATED_MARKER, or undefined when it is short enough already. When the
+// cut lands inside a word (a run of non-whitespace), the whole word goes,
+// so no piece of a key, an email, or a token is left for the rules to miss.
+function cutLogText(text: string): string | undefined {
+  if (text.length <= MAX_LOG_TEXT_LENGTH) return undefined;
+  let end = MAX_LOG_TEXT_LENGTH - TRUNCATED_MARKER.length;
+  if (!WHITESPACE.test(text[end])) {
+    while (end > 0 && !WHITESPACE.test(text[end - 1])) end -= 1;
   }
-  return false;
+  return text.slice(0, end);
+}
+
+// The text cut to MAX_LOG_TEXT_LENGTH, ending in TRUNCATED_MARKER, or the
+// text itself when it fits. It only cuts: what it keeps is not cleaned.
+export function capLogText(text: string): string {
+  const cut = cutLogText(text);
+  return cut === undefined ? text : cut + TRUNCATED_MARKER;
 }
 
 // True when the whole text is to go: an error dump, a database message,
-// or an error line whose message isn't one of FIXED_ERROR_MESSAGES.
+// or an error line whose message isn't one of FIXED_ERROR_MESSAGES. Reads
+// only the text's first MAX_LOG_TEXT_LENGTH characters (see cutLogText).
 export function looksLikeErrorDump(text: string): boolean {
+  text = cutLogText(text) ?? text;
   return (
     DUMP_PATTERNS.some((pattern) => pattern.test(text)) ||
     DATABASE_MESSAGE_PATTERNS.some((pattern) => pattern.test(text)) ||
@@ -198,11 +276,18 @@ export function looksLikeErrorDump(text: string): boolean {
   );
 }
 
-// The text as the wrapper logs it: REDACTED_TEXT for a dump, else the
-// text with each data-shaped part replaced by REDACTED_PART.
+// The text as the wrapper logs it: cut first (see cutLogText), then
+// REDACTED_TEXT for a dump, else the text with each data-shaped part
+// replaced by REDACTED_PART, and TRUNCATED_MARKER after it if it was cut.
 export function redactLogText(text: string): string {
-  if (looksLikeErrorDump(text)) return REDACTED_TEXT;
-  return PART_PATTERNS.reduce((out, pattern) => out.replace(pattern, REDACTED_PART), text);
+  const cut = cutLogText(text);
+  const kept = cut ?? text;
+  if (looksLikeErrorDump(kept)) return REDACTED_TEXT;
+  const out = PART_PATTERNS.reduce(
+    (part, rule) => (typeof rule === "function" ? rule(part) : part.replace(rule, REDACTED_PART)),
+    kept,
+  );
+  return cut === undefined ? out : out + TRUNCATED_MARKER;
 }
 
 function isPlainContainer(value: object): boolean {
@@ -367,14 +452,56 @@ export function sanitizeLogArg(value: unknown): unknown {
   }
 }
 
+// The specifiers util.format replaces, each taking the next argument.
+const FORMAT_SPECIFIERS = new Set(["s", "d", "i", "f", "j", "o", "O", "c"]);
+
+// The indexes of the arguments after the format string (at formatIndex)
+// that its specifiers take, as util.format reads them: "%%" takes none,
+// and once the arguments run out the rest are left as they are.
+function formatValueIndexes(format: string, formatIndex: number, count: number): Set<number> {
+  const taken = new Set<number>();
+  let next = formatIndex + 1;
+  for (let i = 0; i < format.length - 1 && next < count; i += 1) {
+    if (format[i] !== "%") continue;
+    const specifier = format[i + 1];
+    if (FORMAT_SPECIFIERS.has(specifier)) taken.add(next++);
+    if (specifier === "%" || FORMAT_SPECIFIERS.has(specifier)) i += 1;
+  }
+  return taken;
+}
+
 // formatIndex: where the format string is (1 for console.assert).
 export function sanitizeLogArgs(args: unknown[], formatIndex = 0): unknown[] {
   const out = args.map(sanitizeLogArg);
   const format = args[formatIndex];
   if (typeof format === "string" && format.includes("%") && out[formatIndex] === REDACTED_TEXT) {
-    return out.map((arg, i) => (i > formatIndex && typeof arg === "string" ? REDACTED_TEXT : arg));
+    // Its values: every string after it, and whatever its specifiers take
+    // (an object under %o, %O or %j, a number under %d), which Node would
+    // otherwise print after REDACTED_TEXT.
+    const taken = formatValueIndexes(format, formatIndex, args.length);
+    return out.map((arg, i) => (i > formatIndex && (typeof arg === "string" || taken.has(i)) ? REDACTED_TEXT : arg));
   }
   return out;
+}
+
+// The arguments as the console method is to get them: as they are when
+// the line they print fits in MAX_LOG_TEXT_LENGTH (measured without
+// colors), else that line cut (see capLogText) as one string. Every part
+// of the line is already clean, so it is only cut, not cleaned again.
+// A line Node won't print (a passing assert) is left alone.
+export function capLogArgs(method: (typeof CONSOLE_METHODS)[number], args: unknown[]): unknown[] {
+  if (method === "assert") {
+    if (args[0] || args.length < 2) return args;
+    const line = format(...args.slice(1));
+    return line.length > MAX_LOG_TEXT_LENGTH ? [args[0], capLogText(line)] : args;
+  }
+  if (method === "dir") {
+    const options = typeof args[1] === "object" && args[1] !== null ? args[1] : {};
+    const line = inspect(args[0], { ...options, customInspect: false, colors: false });
+    return line.length > MAX_LOG_TEXT_LENGTH ? [capLogText(line)] : args;
+  }
+  const line = format(...args);
+  return line.length > MAX_LOG_TEXT_LENGTH ? [capLogText(line)] : args;
 }
 
 // Wraps the console's methods once (a second call changes nothing).
@@ -389,7 +516,7 @@ export function installSafeConsole(target: Console = console): boolean {
     const wrapped = function (this: unknown, ...args: unknown[]) {
       const self = this ?? target;
       try {
-        return call.apply(self, sanitizeLogArgs(args, method === "assert" ? 1 : 0));
+        return call.apply(self, capLogArgs(method, sanitizeLogArgs(args, method === "assert" ? 1 : 0)));
       } catch {
         // Formatting threw (a toString that throws, under %s): a fixed
         // line instead, so the log call itself never throws.

@@ -443,3 +443,28 @@ describe("call sites log only safe fields", () => {
     assertSafe(logs);
   });
 });
+
+describe("safeErrorFields on very long values", () => {
+  // It runs no text rule (safe-console.ts's): only exact matches and short
+  // anchored patterns, so 100,000 characters anywhere in an error are fast
+  // and never printed.
+  it("names and codes an error with 100,000-character fields in well under 500ms", () => {
+    const HUGE = 100_000;
+    for (const text of [
+      "a".repeat(HUGE),
+      "a@a.".repeat(HUGE / 4),
+      "sk_live_" + "Ab9+/".repeat(HUGE / 5),
+      "Bearer " + "Ab9_".repeat(HUGE / 4),
+      "A".repeat(HUGE),
+      "1".repeat(HUGE),
+    ]) {
+      const cause = Object.assign(new Error(text), { code: text, name: text, stack: text });
+      const error = Object.assign(new DeadlineError(), { message: text, code: text, cause });
+      const start = performance.now();
+      const fields = safeErrorFields(error);
+      const ms = performance.now() - start;
+      assert.ok(ms < 500, `${text.slice(0, 12)}: ${Math.round(ms)}ms`);
+      assert.deepEqual(fields, { name: "DeadlineError", causes: [{ name: "Error" }], timedOut: true });
+    }
+  });
+});
