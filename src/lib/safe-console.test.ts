@@ -20,13 +20,16 @@ import {
   errorLogFields,
   installSafeConsole,
   isErrorLike,
+  capLogText,
   looksLikeErrorDump,
   MAX_DEPTH,
+  MAX_LOG_TEXT_LENGTH,
   REDACTED_PART,
   REDACTED_TEXT,
   redactLogText,
   sanitizeLogArg,
   sanitizeLogArgs,
+  TRUNCATED_MARKER,
 } from "./safe-console";
 import { FIXED_ERROR_MESSAGES, safeErrorFields } from "./safe-error-fields";
 
@@ -257,7 +260,10 @@ describe("sanitizeLogArgs", () => {
       "questions.generate: FetchArticleError: fetch article failed: timeout",
       "join_code: JoinCodeExhaustedError: Could not generate a unique join code in 5 attempts",
       "  createReading: Error: AI_GATEWAY_API_KEY is not set",
-      "createReading: DeadlineError: pre-check deadline passed\nUncaught DbReadTimeoutError: database read timed out",
+      // Whitespace at the very end, a line break too.
+      "createReading: DeadlineError: pre-check deadline passed ",
+      "DbReadTimeoutError: database read timed out\n",
+      "DbReadTimeoutError: database read timed out \r\n\t",
     ]) {
       assert.equal(looksLikeErrorDump(text), false, text);
       assert.equal(redactLogText(text), text, text);
@@ -271,10 +277,43 @@ describe("sanitizeLogArgs", () => {
       "createReading: DeadlineError: pre-check deadline passed for Maya Ro",
       "Uncaught DbReadTimeoutError: database read timed out (Maya Ro)",
       "Uncaught createReading: DbReadTimeoutError: database read timed out.",
-      "createReading: DeadlineError: pre-check deadline passed ",
     ]) {
       assert.equal(looksLikeErrorDump(text), true, text);
       assert.equal(sanitizeLogArg(text), REDACTED_TEXT, text);
+    }
+  });
+
+  it("redacts more lines after an allow-listed message, even another allowed one", () => {
+    for (const text of [
+      "DeadlineError: pre-check deadline passed\nMaya Ro",
+      "DeadlineError: pre-check deadline passed\n  Maya Ro",
+      "DeadlineError: pre-check deadline passed\r\nmaya@x.com",
+      "DeadlineError: pre-check deadline passed\rMaya Ro",
+      "DeadlineError: pre-check deadline passed\u2028Maya Ro",
+      "DeadlineError: pre-check deadline passed\u2029Maya Ro",
+      "DeadlineError: pre-check deadline passed\n\nnote",
+      "createReading: DeadlineError: pre-check deadline passed\nUncaught DbReadTimeoutError: database read timed out",
+      // Or before it.
+      "Maya Ro\nDeadlineError: pre-check deadline passed",
+    ]) {
+      assert.equal(looksLikeErrorDump(text), true, text);
+      assert.equal(redactLogText(text), REDACTED_TEXT, text);
+      assert.equal(sanitizeLogArg(text), REDACTED_TEXT, text);
+    }
+  });
+
+  it("treats any whitespace after the class's colon as an error line", () => {
+    for (const space of ["\t", "\u00A0", "\n", "\r", "\v", "\f", "\u2003", "\u3000", "\u2028", "\uFEFF"]) {
+      for (const text of [
+        `TypeError:${space}Maya Ro`,
+        `createReading: TypeError:${space}Maya Ro`,
+        `Error [ERR_FAKE]:${space}Maya Ro`,
+        // A fixed message is kept only after ": ".
+        `DeadlineError:${space}pre-check deadline passed`,
+      ]) {
+        assert.equal(looksLikeErrorDump(text), true, JSON.stringify(text));
+        assert.equal(sanitizeLogArg(text), REDACTED_TEXT, JSON.stringify(text));
+      }
     }
   });
 
@@ -304,22 +343,10 @@ describe("sanitizeLogArgs", () => {
       "createReading: error: retrying",
       "Errors: none",
       "TypeError:no space",
+      "TypeError:",
     ]) {
       assert.equal(looksLikeErrorDump(text), false, text);
       assert.equal(sanitizeLogArg(text), text, text);
-    }
-  });
-
-  it("checks error lines in linear time on long hostile text", () => {
-    for (const text of [
-      "a".repeat(100_000) + "Error",
-      "Error [".repeat(20_000),
-      " ".repeat(100_000) + "TypeError",
-      "x: ".repeat(30_000) + "TypeError: y",
-    ]) {
-      const start = performance.now();
-      looksLikeErrorDump(text);
-      assert.ok(performance.now() - start < 500, `${text.slice(0, 20)}... took too long`);
     }
   });
 
@@ -475,6 +502,193 @@ describe("labeled error text through the console", () => {
     assert.ok(!text.includes(NAME), text);
     // "%s" is not a fixed message, even when its value would be one.
     assert.ok(!text.includes("pre-check deadline passed"), text);
+  });
+
+  it("redacts the objects and numbers a redacted format string's specifiers take", () => {
+    const student = { firstName: NAME };
+    for (const specifier of ["%o", "%O", "%j"]) {
+      assert.deepEqual(sanitizeLogArgs([`createReading: TypeError: ${specifier}`, student]), [REDACTED_TEXT, REDACTED_TEXT], specifier);
+    }
+    // Every specifier takes one argument, in order; %d, %i, %f take a
+    // number (its value), %c one Node never prints.
+    assert.deepEqual(sanitizeLogArgs(["TypeError: %d %i %f %c %s %o", 42, 7, 1.5, "color: red", NAME, student]), [
+      REDACTED_TEXT,
+      REDACTED_TEXT,
+      REDACTED_TEXT,
+      REDACTED_TEXT,
+      REDACTED_TEXT,
+      REDACTED_TEXT,
+      REDACTED_TEXT,
+    ]);
+    // "%%" takes nothing, nor does an unknown specifier; an argument past
+    // the specifiers is printed after the line, as before (strings aside).
+    assert.deepEqual(sanitizeLogArgs(["TypeError: 100%% %x %o", student, { readingId: 7 }, 3]), [
+      REDACTED_TEXT,
+      REDACTED_TEXT,
+      { readingId: 7 },
+      3,
+    ]);
+    assert.deepEqual(sanitizeLogArgs([false, "Uncaught TypeError: %O", student, 5], 1), [false, REDACTED_TEXT, REDACTED_TEXT, 5]);
+    // A format string that is kept leaves its values alone.
+    assert.deepEqual(sanitizeLogArgs(["createReading: %o", { readingId: 7 }]), ["createReading: %o", { readingId: 7 }]);
+
+    const { target, output } = capturingConsole();
+    installSafeConsole(target);
+    target.error("createReading: TypeError: %o", student);
+    target.error("createReading: TypeError: %O", student);
+    target.error("createReading: TypeError: %j", student);
+    target.warn("TypeError: %s %o", "x", { list: [NAME] });
+    target.assert(false, "Uncaught TypeError: %o", student);
+    const text = output();
+    assert.ok(!text.includes(NAME), text);
+    assert.ok(!text.includes("firstName"), text);
+  });
+});
+
+describe("long text is cut before it is cleaned", () => {
+  const WORD = "lorem ";
+  const NAME = "Maya Ro";
+
+  it("leaves text up to MAX_LOG_TEXT_LENGTH as it is", () => {
+    const text = "x".repeat(MAX_LOG_TEXT_LENGTH);
+    assert.equal(capLogText(text), text);
+    assert.equal(redactLogText(text), text);
+    assert.equal(sanitizeLogArg(text), text);
+  });
+
+  it("cuts longer text, ends it with the marker, and keeps it within the cap", () => {
+    const text = WORD.repeat(5_000);
+    const out = redactLogText(text);
+    assert.ok(out.endsWith(TRUNCATED_MARKER), out.slice(-40));
+    assert.ok(out.length <= MAX_LOG_TEXT_LENGTH, String(out.length));
+    assert.ok(text.startsWith(out.slice(0, -TRUNCATED_MARKER.length)));
+    assert.equal(sanitizeLogArg(text), out);
+    // Cleaning it again changes nothing: the marker matches no rule.
+    assert.equal(redactLogText(out), out);
+    assert.equal(redactLogText(`see ${TRUNCATED_MARKER}`), `see ${TRUNCATED_MARKER}`);
+  });
+
+  it("drops the word the cut lands in, so no piece of a secret is left", () => {
+    const end = MAX_LOG_TEXT_LENGTH - TRUNCATED_MARKER.length;
+    const secrets = ["maya.ro.fake@example.invalid", "sk_live_FAKE1234567890abcdefXYZ", "eyJhbGciOi.eyJzdWIiOi.c2lnFAKE", TOKEN_HASH];
+    for (const secret of secrets) {
+      // Cut a few characters into the secret, at each place in it.
+      for (let into = 1; into < secret.length; into += 1) {
+        const prefix = WORD.repeat(end).slice(0, end - into - 1) + " ";
+        const out = redactLogText(prefix + secret + WORD.repeat(20));
+        assert.equal(out, prefix + TRUNCATED_MARKER, `${secret} cut after ${into}`);
+      }
+    }
+    // A cut that lands on a space keeps the whole word before it.
+    const exact = "a".repeat(end - 5) + " word" + " more".repeat(10);
+    assert.equal(capLogText(exact), "a".repeat(end - 5) + " word" + TRUNCATED_MARKER);
+    // A cut inside a word that runs from the start leaves nothing of it.
+    assert.equal(redactLogText("k".repeat(100_000)), TRUNCATED_MARKER);
+  });
+
+  it("reads only the cut text: an error line past the cap is dropped with it", () => {
+    assert.equal(redactLogText(`TypeError: ${NAME} ` + WORD.repeat(5_000)), REDACTED_TEXT);
+    const out = redactLogText(WORD.repeat(5_000) + `TypeError: ${NAME}`);
+    assert.ok(!out.includes(NAME) && out.endsWith(TRUNCATED_MARKER));
+  });
+
+  it("cuts long strings inside objects and keys", () => {
+    const long = WORD.repeat(5_000);
+    const out = sanitizeLogArg({ note: long, [long]: 1, list: [long] }) as Record<string, unknown>;
+    assert.ok((out.note as string).endsWith(TRUNCATED_MARKER));
+    assert.ok(((out.list as string[])[0] as string).endsWith(TRUNCATED_MARKER));
+    assert.ok(Object.keys(out).every((key) => key.length <= MAX_LOG_TEXT_LENGTH));
+  });
+
+  it("cuts a whole printed line past the cap, however it is built", () => {
+    const chunk = WORD.repeat(1_500);
+    const calls: ((target: Console) => void)[] = [
+      (target) => target.log(chunk, chunk, chunk),
+      (target) => target.error("%s and %s and %s", chunk, chunk, chunk),
+      (target) => target.warn({ a: chunk, b: chunk, c: chunk }),
+      (target) => target.info(Object.fromEntries(Array.from({ length: 2_000 }, (_, i) => [`item${i}`, i]))),
+      (target) => target.dir({ a: chunk, b: chunk, c: chunk }, { depth: null }),
+      (target) => target.assert(false, chunk, chunk),
+    ];
+    for (const call of calls) {
+      const { target, output } = capturingConsole();
+      installSafeConsole(target);
+      call(target);
+      const text = output();
+      // dir prints the cut line as a quoted string; assert after its prefix.
+      assert.ok(text.length <= MAX_LOG_TEXT_LENGTH + "Assertion failed: ".length + 3, `${call}: ${text.length}`);
+      assert.ok(text.includes(TRUNCATED_MARKER), `${call}: ${text.slice(-60)}`);
+    }
+    // A short line is printed exactly as before.
+    const short = capturingConsole();
+    installSafeConsole(short.target);
+    short.target.log("%s took %dms", "questions.generate", 12, { readingId: 7 });
+    assert.equal(short.output(), "questions.generate took 12ms { readingId: 7 }\n");
+    // A passing assert prints nothing, long or not.
+    short.target.assert(true, chunk, chunk);
+    assert.equal(short.output(), "questions.generate took 12ms { readingId: 7 }\n");
+  });
+
+  // Each of these took tens of seconds before the cap (the rules read a
+  // long run from each character in it), and blocked the server meanwhile.
+  const HUGE = 100_000;
+  const hostile: [string, string][] = [
+    ["no spaces", "a".repeat(HUGE)],
+    ["no spaces, word starts", "a-".repeat(HUGE / 2)],
+    ["line breaks", "\n".repeat(HUGE)],
+    ["email-like", "a@a.".repeat(HUGE / 4)],
+    ["email-like, no domain", "a.".repeat(HUGE / 2) + "@"],
+    ["email-like, one @", "a".repeat(HUGE / 2) + "@" + "a".repeat(HUGE / 2)],
+    ["emails, spaced", "maya.ro.fake@example.invalid ".repeat(HUGE / 29)],
+    ["key-like, base64", "sk_live_" + "Ab9+/".repeat(HUGE / 5)],
+    ["key-like, repeated prefix", "sk_live_".repeat(HUGE / 8)],
+    ["key-like, hex", "0123456789abcdef".repeat(HUGE / 16)],
+    ["key-like, bearer", "Bearer " + "Ab9_".repeat(HUGE / 4)],
+    ["key-like, clerk ids", "user_".repeat(HUGE / 5)],
+    ["key-like, mixed case", "aB".repeat(HUGE / 2)],
+    ["urls", "a://".repeat(HUGE / 4)],
+    // Error lines.
+    ["error class at the end", "a".repeat(HUGE) + "Error"],
+    ["error codes", "Error [".repeat(HUGE / 7)],
+    ["spaces, then a class", " ".repeat(HUGE) + "TypeError"],
+    ["labels", "x: ".repeat(HUGE / 3) + "TypeError: y"],
+    ["database message", "Key (".repeat(HUGE / 5)],
+  ];
+  // A long run of token characters (a piece of a key, an email, a hash).
+  const RAW_RUN = /[A-Za-z0-9+/_=@.-]{20,}/;
+
+  // Each case through every way text reaches the rules: redactLogText,
+  // sanitizeLogArgs (strings, in objects, in arrays), the wrapped console
+  // (a string, a format and its values, dir, an error), safeErrorFields.
+  it("cleans 100,000 characters of hostile text in well under 500ms, through every entry point", () => {
+    for (const [name, text] of hostile) {
+      const timed = (label: string, run: () => unknown) => {
+        const start = performance.now();
+        const result = run();
+        const ms = performance.now() - start;
+        assert.ok(ms < 500, `${name}: ${label} took ${Math.round(ms)}ms`);
+        return result;
+      };
+      const out = timed("redactLogText", () => redactLogText(text)) as string;
+      timed("looksLikeErrorDump", () => looksLikeErrorDump(text));
+      const args = timed("sanitizeLogArgs", () => sanitizeLogArgs([text, { text }, [text]])) as unknown[];
+      const { target, output } = capturingConsole();
+      installSafeConsole(target);
+      timed("console.error", () => target.error(text));
+      timed("console.log with a format", () => target.log("%s: %o", text, { text }));
+      timed("console.dir", () => target.dir({ text }));
+      const error = Object.assign(new Error(text), { code: text, name: text, digest: text });
+      const fields = timed("safeErrorFields", () => safeErrorFields(error));
+      timed("errorLogFields", () => errorLogFields(error));
+      timed("console.error(error)", () => target.error(error));
+
+      assert.ok(out === REDACTED_TEXT || out.endsWith(TRUNCATED_MARKER), `${name}: ${out.slice(-40)}`);
+      assert.ok(out.length <= MAX_LOG_TEXT_LENGTH, `${name}: ${out.length}`);
+      assert.equal(args[0], out);
+      for (const printed of [out, output(), JSON.stringify(fields)]) {
+        assert.ok(!RAW_RUN.test(printed.replaceAll(REDACTED_PART, " ")), `${name}: ${RAW_RUN.exec(printed)?.[0].slice(0, 40)}`);
+      }
+    }
   });
 });
 
