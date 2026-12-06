@@ -194,13 +194,16 @@ where q.id = n.id`,
   ];
 }
 
-// Publishes the draft. Shared mode needs exactly question_count questions;
-// per-student mode needs none stored. Applied when it returns a row.
-// Publishes a draft. A shared one needs its whole set and no live set
-// write: while a write holds the reading's claim (questions_claim_token,
-// see shared-generation.ts) the set is about to be written or replaced, so
-// publishing would lock the wrong questions (or none). A claim older than
-// $4 seconds (CLAIM_STALE_SECONDS) is a stopped write's and doesn't block.
+// Publishes a draft. Applied when statement 2 returns a row. Per-student
+// mode needs no stored questions. Shared mode needs exactly question_count
+// questions and no live set write: while a write holds the reading's claim
+// (questions_claim_token, see shared-generation.ts) the set is about to be
+// written or replaced, so publishing would lock the wrong questions (or
+// none). A claim older than claimStaleSeconds ($4, CLAIM_STALE_SECONDS) is a
+// stopped write's and doesn't block, and neither is a token with no
+// questions_claimed_at (coalesced to -infinity), as sharedGenerationState
+// reads it. The claim check runs after lockDraftStatement, in the same
+// transaction a claim takes, so the two can't interleave.
 export function publishStatements(ref: ReadingRef, claimStaleSeconds: number): Statement[] {
   return [
     lockDraftStatement(ref),
@@ -215,7 +218,10 @@ where c.id = r.class_id and ${OWNED} and r.status = 'draft'
         select count(*) from questions q
         where q.reading_id = r.id and q.student_id is null
       ) = r.question_count
-      and (r.questions_claim_token is null or r.questions_claimed_at < now() - make_interval(secs => $4::int))
+      and (
+        r.questions_claim_token is null
+        or coalesce(r.questions_claimed_at, '-infinity'::timestamptz) < now() - make_interval(secs => $4::int)
+      )
     )
   )
 returning r.id`,

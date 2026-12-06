@@ -18,6 +18,10 @@
 // - Shared questions: generate, delete with renumbering, the last-question
 //   rule, edit-page clearing, publish, the lock after publish, and title-only
 //   edits after publish.
+// - Publish and the shared set claim: a shared draft with its whole set is
+//   refused while a live claim holds it, publishes with a stale claim (older
+//   than CLAIM_STALE_SECONDS), with no claim, and with a token that has no
+//   claimed_at; a per-student draft publishes with a live claim value.
 // - updateClassSettings (the grade change): clears only drafts that follow
 //   the class grade.
 //
@@ -625,6 +629,77 @@ async function checkShared() {
   );
 }
 
+// The publish statement's claim check (publishStatements), on real rows:
+// a shared draft with its whole set is refused while a live claim holds
+// it, and publishes once the claim is stale, gone, or has no claimed_at
+// (as sharedGenerationState reads it). A per-student draft ignores the
+// claim columns. Each case gets its own draft, since publish is one way.
+async function checkPublishClaim() {
+  console.log("\n== PUBLISH vs THE SHARED SET CLAIM ==");
+  const fp = { bodyMd5: bodyMd5(BODY), gradeLevel: "4" as const, questionCount: COUNT };
+  const draft = async (mode: "shared" | "per_student", title: string): Promise<ReadingRef> => {
+    const { id } = await one<{ id: string }>(sql`
+      insert into readings (class_id, title, body_text, question_count, question_mode, status)
+      values (${classId}, ${title}, ${BODY}, ${COUNT}, ${mode}::question_mode, 'draft')
+      returning id`);
+    const ref = { classId, readingId: id, teacherId };
+    if (mode === "shared") check(await saveQuestionSet(ref, fp, TRICKY, "generate"), `${title}: full set saved`);
+    return ref;
+  };
+  // ageSeconds null: a token with no questions_claimed_at.
+  const setClaim = async (ref: ReadingRef, ageSeconds: number | null) => {
+    await sql`
+      update readings set questions_claim_token = gen_random_uuid(),
+        questions_claimed_at = case when ${ageSeconds}::int is null then null
+          else now() - make_interval(secs => ${ageSeconds}::int) end
+      where id = ${ref.readingId}`;
+  };
+  const state = async (ref: ReadingRef) =>
+    one<{ status: string; token: boolean; n: number }>(sql`
+      select r.status, r.questions_claim_token is not null as token,
+        (select count(*)::int from questions q where q.reading_id = r.id and q.student_id is null) as n
+      from readings r where r.id = ${ref.readingId}`);
+
+  const live = await draft("shared", "Claim live");
+  await setClaim(live, 0);
+  check(!(await publishReading(live)), "shared draft, full set, live claim (0s old): publish refused");
+  const liveAfter = await state(live);
+  check(
+    liveAfter.status === "draft" && liveAfter.token && liveAfter.n === COUNT,
+    `refused publish left it as it was: ${liveAfter.status}, claim kept ${liveAfter.token}, rows ${liveAfter.n}`,
+  );
+  await setClaim(live, CLAIM_STALE_SECONDS - 10);
+  check(
+    !(await publishReading(live)),
+    `claim ${CLAIM_STALE_SECONDS - 10}s old (under CLAIM_STALE_SECONDS ${CLAIM_STALE_SECONDS}): publish refused`,
+  );
+  await sql`update readings set questions_claim_token = null, questions_claimed_at = null where id = ${live.readingId}`;
+  check(await publishReading(live), "same draft once the claim is released: published");
+
+  const stale = await draft("shared", "Claim stale");
+  await setClaim(stale, CLAIM_STALE_SECONDS + 1);
+  check(await publishReading(stale), `claim ${CLAIM_STALE_SECONDS + 1}s old (stale): published`);
+  check((await state(stale)).status === "published", "stale claim: status is published");
+
+  const none = await draft("shared", "No claim");
+  check(await publishReading(none), "no claim: published");
+
+  const noTime = await draft("shared", "Claim no time");
+  await setClaim(noTime, null);
+  check(await publishReading(noTime), "token with no questions_claimed_at (not writing, as sharedGenerationState): published");
+
+  const partial = await draft("shared", "Claim stale partial");
+  const [firstQ] = await listSharedQuestions(partial.readingId);
+  await sql`delete from questions where id = ${firstQ.id}`;
+  await setClaim(partial, CLAIM_STALE_SECONDS + 1);
+  check(!(await publishReading(partial)), "stale claim but a partial set: publish still refused");
+
+  const perStudent = await draft("per_student", "Per-student live claim");
+  await setClaim(perStudent, 0);
+  check(await publishReading(perStudent), "per-student draft with a live claim value: published");
+  check((await state(perStudent)).status === "published", "per-student: status is published");
+}
+
 async function cleanup(): Promise<void> {
   const rows = await sql`
     delete from teachers where clerk_user_id = ${`test_questions_${RUN_ID}`} returning id`;
@@ -653,6 +728,7 @@ async function main(): Promise<void> {
     await sql`delete from question_generation_attempts where teacher_id = ${teacherId}`;
     await checkRateLimit();
     await checkShared();
+    await checkPublishClaim();
     await checkClassGrade();
   } finally {
     await cleanup();

@@ -369,7 +369,7 @@ describe("checkPublish", () => {
     assert.deepEqual(lock, lockDraftStatement(REF));
     assert.match(
       publish.text,
-      /and \(r\.questions_claim_token is null or r\.questions_claimed_at < now\(\) - make_interval\(secs => \$4::int\)\)/,
+      /and \(\s*r\.questions_claim_token is null\s+or coalesce\(r\.questions_claimed_at, '-infinity'::timestamptz\) < now\(\) - make_interval\(secs => \$4::int\)\s*\)/,
     );
     assert.deepEqual(publish.params, [REF.readingId, REF.classId, REF.teacherId, CLAIM_STALE_SECONDS]);
     // The claim check sits inside the shared branch: per-student publishes as before.
