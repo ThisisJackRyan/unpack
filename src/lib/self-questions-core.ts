@@ -54,6 +54,7 @@ import {
   allowanceStatement,
   heldSlotsSql,
   selfLearnerPlan,
+  windowStartSql,
   type AllowanceState,
   type ReadingAllowance,
 } from "./self-allowance";
@@ -315,11 +316,11 @@ function recentGenerations(n: number): string {
 }
 
 // The reading holds its slot, or can take one back: not released, already
-// older than the window ($w: window days), or fewer than the allowance
+// older than the window ($w: window hours), or fewer than the allowance
 // ($a) hold a slot. $1 account, $2 reading.
 function slotFree(w: number, a: number): string {
   return `(
-  coalesce((select r.slot_released_at is null or r.created_at <= now() - make_interval(days => $${w}::int)
+  coalesce((select r.slot_released_at is null or r.created_at <= ${windowStartSql(w)}
     from self_readings r where r.id = $2::uuid and r.account_id = $1::uuid), false)
   or ${heldSlotsSql(w)} < $${a}::int
 )`;
@@ -344,7 +345,7 @@ export function selfClaimStatements(
     { text: "select id from teachers where id = $1::uuid for update", params: [accountId] },
     {
       // $3 token, $4 stale seconds, $5 window minutes, $6 limit, $7
-      // allowance readings, $8 allowance days.
+      // allowance readings, $8 allowance window hours.
       text: `with counted as (
   insert into question_generation_attempts (teacher_id)
   select $1::uuid
@@ -364,7 +365,7 @@ returning id`,
         QUESTION_GENERATION_WINDOW_MINUTES,
         QUESTION_GENERATION_LIMIT,
         allowance.readings,
-        allowance.windowDays,
+        allowance.windowHours,
       ],
     },
     {
@@ -375,7 +376,7 @@ where teacher_id = $1::uuid
     },
     {
       // $3 stale seconds, $4 window minutes, $5 allowance readings, $6
-      // allowance days.
+      // allowance window hours.
       text: `select
   exists (
     select 1 from self_readings r join teachers t on t.id = r.account_id
@@ -388,7 +389,7 @@ where teacher_id = $1::uuid
   ${claimable(3)} as claimable,
   ${recentGenerations(4)}::int as recent,
   ${slotFree(6, 5)} as slot_free`,
-      params: [accountId, readingId, CLAIM_STALE_SECONDS, QUESTION_GENERATION_WINDOW_MINUTES, allowance.readings, allowance.windowDays],
+      params: [accountId, readingId, CLAIM_STALE_SECONDS, QUESTION_GENERATION_WINDOW_MINUTES, allowance.readings, allowance.windowHours],
     },
   ];
 }

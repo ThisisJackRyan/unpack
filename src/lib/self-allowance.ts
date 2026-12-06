@@ -49,12 +49,22 @@ export { formatNextFree, resolveTimeZone } from "./local-time";
 // pick it (selfLearnerPlan); the core needs no other change.
 export type SelfLearnerPlan = "free";
 
-export type ReadingAllowance = { readings: number; windowDays: number };
+// The rolling window: a fixed 168 hours, not "7 calendar days". A calendar
+// interval (SQL interval '7 days', or JS setDate(+7) in a local zone) is
+// 167 or 169 hours across a daylight-saving change in the session's zone,
+// so the app's math, the SQL and the check script would disagree by an
+// hour. Every side uses these: the TS math in milliseconds, the SQL as
+// make_interval(hours => $n) with the window's hours bound as $n (see
+// windowStartSql). Readers are still told "this week" / "7 days".
+export const SELF_LEARNER_WINDOW_HOURS = 168;
+export const SELF_LEARNER_WINDOW_MS = SELF_LEARNER_WINDOW_HOURS * 60 * 60 * 1000;
+
+export type ReadingAllowance = { readings: number; windowHours: number };
 
 export function allowanceFor(plan: SelfLearnerPlan): ReadingAllowance {
   switch (plan) {
     case "free":
-      return { readings: 5, windowDays: 7 };
+      return { readings: 5, windowHours: SELF_LEARNER_WINDOW_HOURS };
   }
 }
 
@@ -64,18 +74,27 @@ export function selfLearnerPlan(): SelfLearnerPlan {
   return "free";
 }
 
-const DAY_MS = 24 * 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
 
-// When the reading created at `oldest` leaves the window, freeing a slot.
-export function nextFreeAt(oldest: Date, windowDays: number): Date {
-  return new Date(oldest.getTime() + windowDays * DAY_MS);
+// The SQL for the window's start: now() minus a fixed number of hours,
+// bound as $n (the allowance's windowHours, SELF_LEARNER_WINDOW_HOURS).
+// Hours, not days: make_interval(days => 7) or interval '7 days' is
+// calendar days in the session's time zone, 167 or 169 hours across DST.
+export function windowStartSql(n: number): string {
+  return `now() - make_interval(hours => $${n}::int)`;
+}
+
+// When the reading created at `oldest` leaves the window, freeing a slot:
+// exactly windowHours later, whatever the wall clocks do in between.
+export function nextFreeAt(oldest: Date, windowHours: number): Date {
+  return new Date(oldest.getTime() + windowHours * HOUR_MS);
 }
 
 // Whether a creation still counts at `now`: strictly inside the window,
 // the same test as the SQL (created_at > now() - window). Exactly
-// windowDays old no longer counts.
-export function countsAt(createdAt: Date, now: Date, windowDays: number): boolean {
-  return createdAt.getTime() > now.getTime() - windowDays * DAY_MS;
+// windowHours old no longer counts.
+export function countsAt(createdAt: Date, now: Date, windowHours: number): boolean {
+  return createdAt.getTime() > now.getTime() - windowHours * HOUR_MS;
 }
 
 export type AllowanceState = {
@@ -90,14 +109,14 @@ export function allowanceState(used: number, oldest: Date | null, allowance: Rea
   return {
     used,
     remaining,
-    nextFreeAt: remaining === 0 && oldest ? nextFreeAt(oldest, allowance.windowDays) : null,
+    nextFreeAt: remaining === 0 && oldest ? nextFreeAt(oldest, allowance.windowHours) : null,
   };
 }
 
 // The same, from a list of creation times (for tests and the check
 // script): only those in the window count.
 export function allowanceFromCreations(creations: Date[], now: Date, allowance: ReadingAllowance): AllowanceState {
-  const inWindow = creations.filter((c) => countsAt(c, now, allowance.windowDays));
+  const inWindow = creations.filter((c) => countsAt(c, now, allowance.windowHours));
   const oldest = inWindow.reduce<Date | null>((min, c) => (!min || c < min ? c : min), null);
   return allowanceState(inWindow.length, oldest, allowance);
 }
@@ -122,23 +141,23 @@ export type SelfReadingDraft = {
   questionCount: number;
 };
 
-// The readings that hold a slot: created in the window ($n: window days)
+// The readings that hold a slot: created in the window ($n: window hours)
 // and not released. $1 account.
 export function heldSlotsSql(n: number): string {
   return `(select count(*) from self_readings
   where account_id = $1::uuid and slot_released_at is null
-    and created_at > now() - make_interval(days => $${n}::int))`;
+    and created_at > ${windowStartSql(n)})`;
 }
 
 // The account's slot-holding creations in the window: how many, and the
-// oldest. $1 account, $2 window days.
+// oldest. $1 account, $2 window hours.
 export function allowanceStatement(accountId: string, allowance: ReadingAllowance): Statement {
   return {
     text: `select count(*)::int as used, min(created_at) as oldest
 from self_readings
 where account_id = $1::uuid and slot_released_at is null
-  and created_at > now() - make_interval(days => $2::int)`,
-    params: [accountId, allowance.windowDays],
+  and created_at > ${windowStartSql(2)}`,
+    params: [accountId, allowance.windowHours],
   };
 }
 
@@ -168,7 +187,7 @@ returning id`,
         draft.bodyText,
         draft.gradeLevel,
         draft.questionCount,
-        allowance.windowDays,
+        allowance.windowHours,
         allowance.readings,
         draft.bodyTrimmed,
       ],
@@ -179,9 +198,9 @@ from (
   select count(*)::int as used, min(created_at) as oldest
   from self_readings
   where account_id = $1::uuid and slot_released_at is null
-    and created_at > now() - make_interval(days => $2::int)
+    and created_at > ${windowStartSql(2)}
 ) w`,
-      params: [accountId, allowance.windowDays],
+      params: [accountId, allowance.windowHours],
     },
   ];
 }
