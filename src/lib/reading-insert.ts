@@ -21,6 +21,7 @@
 //
 // Without a token, steps 2 and 3 are exactly the old insert and nothing.
 
+import { savedCreateFromRow, type SavedCreate } from "./create-token-match";
 import type { ReadingDraft } from "./readings";
 import type { Statement } from "./link-rate-limit";
 
@@ -60,9 +61,14 @@ returning id`,
 
 // The class's reading with this create token, only if the class is the
 // teacher's: no rows for another class's or teacher's, or for no token.
+// With the fields a retry is compared on (create-token-match.ts): the
+// text only for pasted text, never a linked article's.
 export function readingByTokenStatement(classId: string, teacherId: string, createToken: string | null): Statement {
   return {
-    text: `select r.id from readings r
+    text: `select r.id, r.title, r.source_url,
+  case when r.source_url is null then r.body_text end as body_text,
+  r.grade_level, r.question_count, r.question_mode
+from readings r
 join classes c on c.id = r.class_id
 where r.class_id = $1::uuid and c.teacher_id = $2::uuid and r.create_token = $3::uuid`,
     params: [classId, teacherId, createToken],
@@ -70,14 +76,14 @@ where r.class_id = $1::uuid and c.teacher_id = $2::uuid and r.create_token = $3:
 }
 
 // created: this insert made it. existing: the token was already on a
-// reading of the class (nothing inserted). Undefined: not the teacher's
-// class (nothing inserted).
-export type InsertOutcome = { id: string; existing: boolean } | undefined;
+// reading of the class (nothing inserted), with its saved fields to
+// compare. Undefined: not the teacher's class (nothing inserted).
+export type InsertOutcome = { id: string; existing: false } | { id: string; existing: true; saved: SavedCreate } | undefined;
 
 export function insertOutcome(results: Record<string, unknown>[][]): InsertOutcome {
   const inserted = results[1]?.[0];
   if (inserted) return { id: String(inserted.id), existing: false };
   const existing = results[2]?.[0];
-  if (existing) return { id: String(existing.id), existing: true };
+  if (existing) return { id: String(existing.id), existing: true, saved: savedCreateFromRow(existing) };
   return undefined;
 }

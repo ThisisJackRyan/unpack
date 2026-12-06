@@ -146,7 +146,10 @@ describe("createSelfReadingStatements", () => {
     const [, withToken, lookup] = createSelfReadingStatements(ID, { ...DRAFT, createToken: TOKEN }, FREE);
     assert.equal(withToken.params[9], TOKEN);
     // The lookup comes after the insert (a fresh snapshot), scoped to the account.
-    assert.equal(lookup.text, "select id from self_readings where account_id = $1::uuid and create_token = $2::uuid");
+    assert.equal(lookup.text, `select id, title, source_url,
+  case when source_url is null then body_text end as body_text,
+  grade_level, question_count
+from self_readings where account_id = $1::uuid and create_token = $2::uuid`);
     assert.deepEqual(lookup.params, [ID, TOKEN]);
     assert.deepEqual(byToken.params, [ID, null]);
   });
@@ -172,7 +175,12 @@ describe("createOutcome", () => {
       { used: 2, oldest: null, role: "self_learner" },
       { used: 0, oldest: null, role: "teacher" },
     ]) {
-      assert.deepEqual(createOutcome([[], [], [{ id: "r0" }], [state]], FREE), { status: "existing", id: "r0" });
+      const row = { id: "r0", title: "Bees", source_url: null, body_text: "Text", grade_level: "5", question_count: 3 };
+      assert.deepEqual(createOutcome([[], [], [row], [state]], FREE), {
+        status: "existing",
+        id: "r0",
+        saved: { id: "r0", title: "Bees", sourceUrl: null, bodyText: "Text", gradeLevel: "5", questionCount: 3 },
+      });
     }
   });
 
@@ -193,7 +201,7 @@ describe("createOutcome", () => {
 describe("createOutcomeRedirect", () => {
   it("replaces /learn/new in history, so Back from the new reading goes to /learn", () => {
     assert.deepEqual(createOutcomeRedirect({ status: "created", id: "r1" }), { path: "/learn/r/r1", type: "replace" });
-    assert.deepEqual(createOutcomeRedirect({ status: "existing", id: "r0" }), { path: "/learn/r/r0", type: "replace" });
+    assert.deepEqual(createOutcomeRedirect({ status: "existing", id: "r0", saved: { id: "r0", title: "t", sourceUrl: null, bodyText: "b", gradeLevel: "5", questionCount: 3 } }), { path: "/learn/r/r0", type: "replace" });
     assert.deepEqual(createOutcomeRedirect({ status: "limit_reached", state: allowanceState(1, null, FREE) }), {
       path: "/learn/new",
       type: "replace",

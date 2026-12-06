@@ -19,12 +19,19 @@
 // so the retry neither meets the limit its first try reached nor fetches
 // the link again; and checked again inside the create transaction, under
 // the account lock, for creates racing each other. Either way no row is
-// inserted and no slot is used.
+// inserted and no slot is used. Every token hit (the lookup, the
+// in-transaction check, the index backstop) compares the submitted fields
+// with the saved reading (create-token-match.ts): the same create opens
+// it; an edited one creates nothing (no slot, no question write) and
+// returns the form with "You already created this reading." and an "Open
+// it" link to it.
 
 import type { ReadingFormState } from "@/components/reading-form-state";
 import { withDeadline } from "./deadline";
-import { readingSaveFailedState } from "./create-guard";
-import { resolveReadingSource, type FetchedArticle, type ReadingSourceLogFields } from "./reading-source";
+import { readingSaveFailedState, saveFailedMessage } from "./create-guard";
+import { alreadyCreatedState, sameCreate, type SavedCreate } from "./create-token-match";
+import { readingPath } from "./reading-routes";
+import { resolveReadingSource, SAVE_READING_FAILED_MESSAGE, type FetchedArticle, type ReadingSourceLogFields } from "./reading-source";
 import { safeErrorFields } from "./safe-error-fields";
 import type { StripFallbackLog } from "./strip-fallback-log";
 import { isCreateTokenConflict, parseCreateToken, SELF_READINGS_CREATE_TOKEN_INDEX } from "./create-token";
@@ -36,8 +43,9 @@ export type SelfCreateDeps = {
   // requireSelfLearner: may redirect (signed out, not a self-learner).
   requireAccount: () => Promise<{ id: string }>;
   getAllowance: (accountId: string) => Promise<{ remaining: number }>;
-  // The account's reading with this create token, if any (a read).
-  findByCreateToken: (accountId: string, createToken: string) => Promise<string | undefined>;
+  // The account's reading with this create token, if any (a read), with
+  // the fields a retry is compared on.
+  findByCreateToken: (accountId: string, createToken: string) => Promise<SavedCreate | undefined>;
   // A write (link_fetch_attempts), so never cut by the deadline.
   recordLinkFetch: (accountId: string) => Promise<boolean>;
   // The note at the link limit, with its retry time (a read).
@@ -75,7 +83,12 @@ export async function createSelfReadingWith(
   const { data, values } = result;
   // Malformed or missing: no token, the create works as before.
   const createToken = parseCreateToken(input.createToken);
-  const opened = (id: string): SelfCreateResult => ({ redirect: createOutcomeRedirect({ status: "existing", id }) });
+  // A token hit: the same create opens the reading already saved; an
+  // edited one creates nothing and says so, keeping what was typed.
+  const opened = (saved: SavedCreate): SelfCreateResult =>
+    sameCreate(data, saved, false)
+      ? { redirect: createOutcomeRedirect({ status: "existing", id: saved.id, saved }) }
+      : { state: alreadyCreatedState(values, readingPath("self", saved.id)) };
 
   // A retry of a create that already saved: open its reading.
   if (createToken) {
@@ -98,7 +111,13 @@ export async function createSelfReadingWith(
     fetchArticle: (url) => deps.fetchArticle(url),
     log: (message, fields) => deps.log(message, fields),
   });
-  if (!resolved.ok) return { state: { errors: resolved.errors, values, suggestText: resolved.suggestText, limit: resolved.limit } };
+  if (!resolved.ok) {
+    // The link limit couldn't be checked: a failed create, so with a token
+    // it says the reading may already be saved (saveFailedMessage).
+    const errors =
+      resolved.errors.form === SAVE_READING_FAILED_MESSAGE ? { ...resolved.errors, form: saveFailedMessage(createToken) } : resolved.errors;
+    return { state: { errors, values, suggestText: resolved.suggestText, limit: resolved.limit } };
+  }
 
   // Once, after the insert, with the reading's id when there is one.
   const noteStripFallback = (readingId?: string) => {
@@ -128,11 +147,12 @@ export async function createSelfReadingWith(
     }
     deps.log("createSelfReading failed", safeErrorFields(error));
     noteStripFallback();
-    return { state: readingSaveFailedState(values) };
+    return { state: readingSaveFailedState(values, createToken) };
   }
   noteStripFallback(outcome.status === "created" ? outcome.id : undefined);
   if (outcome.status === "created") {
     return { redirect: createOutcomeRedirect(outcome), created: { accountId: account.id, readingId: outcome.id } };
   }
+  if (outcome.status === "existing") return opened(outcome.saved);
   return { redirect: createOutcomeRedirect(outcome) };
 }

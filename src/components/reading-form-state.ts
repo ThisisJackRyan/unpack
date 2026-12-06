@@ -27,6 +27,9 @@ export type ReadingFormState = {
   suggestText?: string;
   // At the link limit: an amber note with the retry time.
   limit?: string;
+  // With CREATE_TOKEN_EDITED_MESSAGE: the reading already saved with this
+  // form's create token, shown as an "Open it" link after the message.
+  openHref?: string;
 };
 
 // The new reading forms' message for a create that got no answer (the
@@ -35,3 +38,17 @@ export type ReadingFormState = {
 // readings list (see noReplyParts in reading-form-fallback.ts).
 export const CREATE_NO_REPLY_MESSAGE =
   "We couldn’t hear back. Your reading may have saved anyway. What you typed is still here. Check your readings before you try again.";
+
+// A create that failed (the server's save-failed state, or no reply at
+// all) when the form sent a create token: an earlier try with that token,
+// or this one, may have saved the reading, and the token makes trying
+// again safe. "Check your readings" is a link to the list, as above.
+// Without a token the old messages stay as they were.
+export const CREATE_MAY_BE_SAVED_MESSAGE =
+  "Your reading may already be saved. Check your readings before you try again.";
+
+// The same create token as a reading already saved, but with different
+// fields (edited after a lost reply): nothing is created, and the form
+// shows this with an "Open it" link to that reading (openHref).
+export const CREATE_TOKEN_EDITED_MESSAGE = "You already created this reading.";
+export const OPEN_IT_LINK_TEXT = "Open it";

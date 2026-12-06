@@ -8,6 +8,7 @@ import { startTeacherSetAfterCreate } from "@/lib/create-then-generate";
 import { claimSharedGeneration, writeClaimedSharedSet } from "@/lib/shared-generation-db";
 import { getClassForTeacher } from "@/lib/classes";
 import { guardCreate, readingSaveFailedState } from "@/lib/create-guard";
+import { parseCreateToken } from "@/lib/create-token";
 import { fetchArticle } from "@/lib/fetch-article";
 import { linkFetchRetryAt, recordLinkFetchAttempt } from "@/lib/link-fetch-attempts";
 import { LINK_FETCH_LIMITED_MESSAGE } from "@/lib/link-rate-limit";
@@ -67,7 +68,7 @@ export async function createReading(
         log: (message, fields) => console.error(`createReading: ${message}`, fields),
         logStripFallback: (fields) => logStripFallback(fields),
       }),
-    () => ({ state: readingSaveFailedState(readingFormValues(input)) }),
+    () => ({ state: readingSaveFailedState(readingFormValues(input), parseCreateToken(input.createToken)) }),
     {
       // getOrCreateTeacher's redirects are errors Next must handle.
       rethrow: unstable_rethrow,

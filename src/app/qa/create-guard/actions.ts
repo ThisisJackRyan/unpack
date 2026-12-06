@@ -3,6 +3,7 @@
 import { notFound, redirect, RedirectType, unstable_rethrow } from "next/navigation";
 import type { ReadingFormState } from "@/components/reading-form-state";
 import { guardCreate, readingSaveFailedState } from "@/lib/create-guard";
+import { parseCreateToken } from "@/lib/create-token";
 import { qaRoutesEnabled } from "@/lib/qa-routes";
 import { safeErrorFields } from "@/lib/safe-error-fields";
 import { createSelfReadingWith } from "@/lib/self-reading-create";
@@ -49,7 +50,7 @@ export async function qaCreateAction(options: QaCreateOptions, _prev: ReadingFor
         log: () => {},
         logStripFallback: () => {},
       }),
-    () => ({ state: readingSaveFailedState(readingFormValues(input)) }),
+    () => ({ state: readingSaveFailedState(readingFormValues(input), parseCreateToken(input.createToken)) }),
     {
       rethrow: unstable_rethrow,
       onError: (error) => console.error("qa-create-action failed", safeErrorFields(error)),

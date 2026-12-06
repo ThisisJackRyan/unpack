@@ -38,6 +38,7 @@
 // (create-token.ts) runs under the same lock, so concurrent creates with
 // one token make one reading and use one slot.
 
+import { savedCreateFromRow, type SavedCreate } from "./create-token-match";
 import type { GradeLevel } from "./grade-levels";
 import type { Statement } from "./link-rate-limit";
 import { dateFromRow } from "./local-time";
@@ -207,9 +208,14 @@ from (
 
 // The account's reading with this create token: no rows for another
 // account's, or for no token (= null matches nothing). $1 account, $2 token.
+// With the fields a retry is compared on (create-token-match.ts): the text
+// only for pasted text, never a linked article's.
 export function selfReadingByTokenStatement(accountId: string, createToken: string | null): Statement {
   return {
-    text: "select id from self_readings where account_id = $1::uuid and create_token = $2::uuid",
+    text: `select id, title, source_url,
+  case when source_url is null then body_text end as body_text,
+  grade_level, question_count
+from self_readings where account_id = $1::uuid and create_token = $2::uuid`,
     params: [accountId, createToken],
   };
 }
@@ -218,7 +224,8 @@ export type CreateOutcome =
   | { status: "created"; id: string }
   // The create token is already on this reading of the account (a retry
   // after a lost reply, or a double submit): nothing inserted, no slot used.
-  | { status: "existing"; id: string }
+  // saved: its fields, to tell a retry from an edited one.
+  | { status: "existing"; id: string; saved: SavedCreate }
   | { status: "limit_reached"; state: AllowanceState }
   // No such account, or it isn't a self-learner (now).
   | { status: "not_allowed" };
@@ -252,7 +259,7 @@ export function createOutcome(results: Record<string, unknown>[][], allowance: R
   // Checked before the role and the allowance: a retry at the limit (its
   // first try took the last slot) still lands on its reading.
   const existing = results[2]?.[0];
-  if (existing) return { status: "existing", id: String(existing.id) };
+  if (existing) return { status: "existing", id: String(existing.id), saved: savedCreateFromRow(existing) };
   const row = results[3]?.[0];
   if (row?.role !== "self_learner") return { status: "not_allowed" };
   return { status: "limit_reached", state: allowanceFromRow(row, allowance) };

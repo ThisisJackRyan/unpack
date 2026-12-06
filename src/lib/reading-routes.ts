@@ -39,3 +39,8 @@ export function classReadingHref(readingId: string, status: StudentReadingStatus
 export function selfReadingHref(readingId: string, result: SelfReadingResult): string {
   return result === "in_progress" ? readingPath("self", readingId) : questionsPath("self", readingId);
 }
+
+// A teacher's reading page in a class (where a teacher's create opens).
+export function teacherReadingPath(classId: string, readingId: string): string {
+  return `/teacher/classes/${classId}/readings/${readingId}`;
+}

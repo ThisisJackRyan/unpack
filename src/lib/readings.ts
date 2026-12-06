@@ -3,6 +3,7 @@ import { and, desc, eq } from "drizzle-orm";
 import { db, schema } from "@/db";
 import type { Class, Reading } from "@/db/schema";
 import { isUuid } from "./classes";
+import { savedCreateFromRow, type SavedCreate } from "./create-token-match";
 import type { StatementExecutor } from "./link-rate-limit";
 import { neonExecutor } from "./neon-executor";
 import {
@@ -116,16 +117,17 @@ export async function insertReading(
 
 // The class's reading with this create token (create-token.ts), if the
 // class is the teacher's: a read, before any link fetch, so a retry after
-// a lost reply opens its reading without fetching the link again.
+// a lost reply opens its reading without fetching the link again. With
+// the saved fields, so an edited retry is told apart (create-token-match.ts).
 export async function findReadingByToken(
   classId: string,
   teacherId: string,
   createToken: string,
   execute: StatementExecutor = neonExecutor,
-): Promise<string | undefined> {
+): Promise<SavedCreate | undefined> {
   if (!isUuid(classId)) return undefined;
   const [rows = []] = await execute([readingByTokenStatement(classId, teacherId, createToken)]);
-  return rows[0] ? String(rows[0].id) : undefined;
+  return rows[0] ? savedCreateFromRow(rows[0]) : undefined;
 }
 
 // Saves the edit page: any change to a draft (clearing its shared

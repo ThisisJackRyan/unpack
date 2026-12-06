@@ -27,9 +27,13 @@
 //   send one, and refusing would lose the create for no gain; it can't be
 //   stored anyway (the column is uuid).
 // - Same token, different content (the user edited the form after a lost
-//   reply): the first create wins, and the retry lands on the reading
-//   already saved, as it was saved. The form can't tell a lost reply from
-//   an edit, and a second reading is exactly what the token prevents.
+//   reply): the first create wins and nothing new is made (no row, no
+//   slot, no question write); the form says "You already created this
+//   reading." with an "Open it" link to it, keeping what was typed. An
+//   identical retry opens the reading. See create-token-match.ts.
+// - A failed create that sent a token says "Your reading may already be
+//   saved. Check your readings before you try again." (create-guard.ts,
+//   reading-form-fallback.ts).
 // - The reading was deleted (a teacher's delete; a self-learner can't
 //   delete one): the token goes with the row, so a retry creates a new
 //   reading. The teacher deleted it, so a create is what they now asked for.

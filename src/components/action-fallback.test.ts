@@ -5,7 +5,10 @@ import { SUBMIT_FAILED_MESSAGE } from "@/lib/answer-check-guard";
 import { withRejectionFallback } from "./action-fallback";
 import { APP_UPDATED_MESSAGE } from "./answer-form-state";
 import { CHECK_READINGS_LINK_TEXT, noReplyParts, readingFormFallback, readingsListHref } from "./reading-form-fallback";
-import { CREATE_NO_REPLY_MESSAGE, type ReadingFormState } from "./reading-form-state";
+import { CREATE_MAY_BE_SAVED_MESSAGE, CREATE_NO_REPLY_MESSAGE, type ReadingFormState } from "./reading-form-state";
+import { createTokenHolder, CREATE_TOKEN_FIELD, withCreateToken } from "@/lib/create-token";
+
+const TOKEN = "0f5e7c1a-1111-4222-8333-944455556666";
 
 function rethrowNext(error: unknown) {
   const digest = (error as { digest?: unknown } | null)?.digest;
@@ -100,6 +103,41 @@ describe("readingFormFallback", () => {
     }
   });
 
+  it("a create that sent a create token: \"Your reading may already be saved…\", values kept", async () => {
+    for (const mode of ["solo", "create"] as const) {
+      // As the form wires it: the token added to the form data, then the
+      // request fails with no reply.
+      const action = withRejectionFallback<ReadingFormState>(
+        withCreateToken(async () => Promise.reject(new TypeError("Failed to fetch")), createTokenHolder(() => TOKEN)),
+        (kind, formData) => readingFormFallback(mode, kind, formData),
+        rethrowNext,
+      );
+      const state = await quietly(() => action({}, soloForm()));
+      assert.equal(state.errors?.form, CREATE_MAY_BE_SAVED_MESSAGE);
+      assert.equal(state.errors?.form, "Your reading may already be saved. Check your readings before you try again.");
+      assert.equal(state.values?.bodyText, BODY);
+      assert.equal(state.values?.title, "The passage");
+      assert.equal(JSON.stringify(state).includes(TOKEN), false, "the token is never echoed");
+    }
+  });
+
+  it("a create without a token (or a malformed one) keeps the old no-reply copy", () => {
+    for (const token of [null, "not-a-uuid"]) {
+      const form = soloForm();
+      if (token) form.set(CREATE_TOKEN_FIELD, token);
+      for (const mode of ["solo", "create"] as const) {
+        assert.equal(readingFormFallback(mode, "no_reply", form).errors?.form, CREATE_NO_REPLY_MESSAGE);
+      }
+    }
+  });
+
+  it("a token changes nothing for an edit or after a deploy", () => {
+    const form = soloForm();
+    form.set(CREATE_TOKEN_FIELD, TOKEN);
+    assert.equal(readingFormFallback("edit", "no_reply", form).errors?.form, SUBMIT_FAILED_MESSAGE);
+    assert.equal(readingFormFallback("solo", "app_updated", form).errors?.form, APP_UPDATED_MESSAGE);
+  });
+
   it("an edit with no reply: \"Something went wrong. Try again.\" (an edit is safe to repeat)", () => {
     for (const mode of ["edit", "title"] as const) {
       const state = readingFormFallback(mode, "no_reply", soloForm());
@@ -117,8 +155,8 @@ describe("readingFormFallback", () => {
   });
 
   it("the copy: curly apostrophes, no em dash", () => {
-    for (const text of [CREATE_NO_REPLY_MESSAGE, APP_UPDATED_MESSAGE, SUBMIT_FAILED_MESSAGE]) {
-      assert.doesNotMatch(text, /'|\u2014/);
+    for (const text of [CREATE_NO_REPLY_MESSAGE, CREATE_MAY_BE_SAVED_MESSAGE, APP_UPDATED_MESSAGE, SUBMIT_FAILED_MESSAGE]) {
+      assert.doesNotMatch(text, /'|[\u2010-\u2015-]/);
     }
   });
 });
@@ -142,6 +180,20 @@ describe("noReplyParts", () => {
       assert.equal(parts.href, href);
       assert.equal(parts.linkText, CHECK_READINGS_LINK_TEXT);
       assert.equal(parts.before + parts.linkText + parts.after, CREATE_NO_REPLY_MESSAGE);
+      assert.equal(parts.after, " before you try again.");
+    }
+  });
+
+  it("the may-already-be-saved copy links \"Check your readings\" too", () => {
+    for (const [mode, classId, href] of [
+      ["solo", undefined, "/learn"],
+      ["create", "c1", "/teacher/classes/c1"],
+    ] as const) {
+      const parts = noReplyParts(CREATE_MAY_BE_SAVED_MESSAGE, readingsListHref(mode, classId));
+      assert.ok(parts, mode);
+      assert.equal(parts.href, href);
+      assert.equal(parts.before, "Your reading may already be saved. ");
+      assert.equal(parts.linkText, CHECK_READINGS_LINK_TEXT);
       assert.equal(parts.after, " before you try again.");
     }
   });

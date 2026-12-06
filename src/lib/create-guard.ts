@@ -25,7 +25,7 @@
 // - A database read past DB_READ_TIMEOUT_MS anywhere is a failure like
 //   any other here.
 
-import type { ReadingFormState } from "@/components/reading-form-state";
+import { CREATE_MAY_BE_SAVED_MESSAGE, type ReadingFormState } from "@/components/reading-form-state";
 import { isDbReadTimeout } from "@/db/read-timeout";
 import { DeadlineError } from "./deadline";
 import { SAVE_READING_FAILED_MESSAGE } from "./reading-source";
@@ -73,10 +73,18 @@ export async function guardCreate<S>(
   }
 }
 
-// A reading form's state for a create that failed before anything was
-// saved, timed out or not: the form keeps every value it sent. A timeout
-// says the same as any other failure: nothing was saved (and no weekly
-// slot used), so "try again" is the whole story.
-export function readingSaveFailedState(values: ReadingFormValues): ReadingFormState {
-  return { errors: { form: SAVE_READING_FAILED_MESSAGE }, values };
+// A reading form's state for a create that failed, timed out or not: the
+// form keeps every value it sent. A timeout says the same as any other
+// failure. Without a create token nothing was saved by this create (and no
+// weekly slot used), so "try again" is the whole story. With one (pass the
+// parsed token), an earlier try with it may have saved the reading, or one
+// may still be landing, so the form says the reading may already be saved
+// and asks to check the readings first (CREATE_MAY_BE_SAVED_MESSAGE).
+export function readingSaveFailedState(values: ReadingFormValues, createToken?: string | null): ReadingFormState {
+  return { errors: { form: saveFailedMessage(createToken) }, values };
+}
+
+// The save-failed copy, with or without a create token (see above).
+export function saveFailedMessage(createToken?: string | null): string {
+  return createToken ? CREATE_MAY_BE_SAVED_MESSAGE : SAVE_READING_FAILED_MESSAGE;
 }

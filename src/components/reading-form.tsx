@@ -27,6 +27,8 @@ import {
   QUESTION_COUNT_MIN,
   READING_TITLE_MAX_LENGTH,
   SOURCE_URL_MAX_LENGTH,
+  CREATE_TOKEN_EDITED_MESSAGE,
+  OPEN_IT_LINK_TEXT,
   type ReadingFormState,
   type ReadingFormValues,
 } from "./reading-form-state";
@@ -120,6 +122,9 @@ export function ReadingForm({
   const create = mode === "create" || solo;
   const titleOnly = mode === "title";
   const noReply = noReplyParts(errors.form, readingsListHref(mode, classId));
+  // The same create token as a reading already saved, but edited: the
+  // message with an "Open it" link to that reading. The token stays.
+  const openHref = create && errors.form === CREATE_TOKEN_EDITED_MESSAGE ? state.openHref : undefined;
   const trimmedNote = mode === "edit" && bodyTrimmed;
 
   // The panels switch with CSS alone; this mirrors the checked source radio
@@ -453,6 +458,13 @@ export function ReadingForm({
               {noReply.linkText}
             </Link>
             {noReply.after}
+          </>
+        ) : openHref ? (
+          <>
+            {errors.form}{" "}
+            <Link href={openHref} className={textLink}>
+              {OPEN_IT_LINK_TEXT}
+            </Link>
           </>
         ) : (
           errors.form

@@ -111,6 +111,7 @@ import { isCreateTokenConflict, READINGS_CREATE_TOKEN_INDEX, SELF_READINGS_CREAT
 import { createSelfReadingWith, type SelfCreateDeps } from "@/lib/self-reading-create";
 import { createTeacherReadingWith, type TeacherCreateDeps } from "@/lib/teacher-reading-create";
 import { readingFormValues, type ReadingFormInput } from "@/lib/validate-reading";
+import { CREATE_TOKEN_EDITED_MESSAGE } from "@/components/reading-form-state";
 import { prepareDbCheck } from "./lib/db-check";
 
 const { fetchEndpoint } = prepareDbCheck();
@@ -903,8 +904,15 @@ async function checkCreateTokens() {
   // Retry after a lost reply.
   const token = randomUUID();
   const first = pathOf(await run(withToken(token), real(tId)));
-  const retry = pathOf(await run(withToken(token, { title: "Edited after a lost reply" }), real(tId)));
+  const retry = pathOf(await run(withToken(token), real(tId)));
   check(first.startsWith("/learn/r/") && retry === first, `a retry with the same token opens the same reading (${first}, ${retry})`);
+  // The same token with an edited field: nothing created, the form says so
+  // with an "Open it" link to the reading already saved.
+  const edited = await run(withToken(token, { title: "Edited after a lost reply" }), real(tId));
+  check(
+    "state" in edited && edited.state.errors?.form === CREATE_TOKEN_EDITED_MESSAGE && edited.state.openHref === first && edited.state.values?.title === "Edited after a lost reply",
+    "an edited retry with the same token creates nothing and links to the reading",
+  );
   const saved = await one<{ title: string; create_token: string }>(sql`select title, create_token from self_readings where account_id = ${tId}`);
   check((await rows(tId)) === 1 && (await getAllowance(tId)).remaining === FREE.readings - 1, "...one row, one slot used");
   check(saved.title === "Token create" && saved.create_token === token, "...saved as the first try sent it, with its token");
@@ -993,7 +1001,9 @@ async function checkCreateTokens() {
     (await one<{ n: number }>(sql`select count(*)::int as n from readings where class_id = ${classId} and create_token = ${t}`)).n;
   const teacherDraft = (createToken: string | null) => ({
     title: "Token reading",
-    bodyText: BODY,
+    // As the create's validation saves it (normalized), so the flow's
+    // identical retry below compares equal.
+    bodyText: BODY.trim(),
     sourceUrl: null,
     bodyTrimmed: false,
     gradeLevel: null,
@@ -1008,7 +1018,7 @@ async function checkCreateTokens() {
   const viaFlow = await keepingAlive(() =>
     guardCreate(
       (preWrite) =>
-        createTeacherReadingWith(classA, { ...text, gradeLevel: "", questionMode: "shared", createToken: tToken }, preWrite, {
+        createTeacherReadingWith(classA, { ...text, title: "Token reading", gradeLevel: "", questionMode: "shared", createToken: tToken }, preWrite, {
           requireTeacher: async () => ({ id: teacherId }),
           ownsClass: async () => true,
           findByCreateToken: (c, t, token) => findReadingByToken(c, t, token),

@@ -5,6 +5,7 @@ import { after } from "next/server";
 import type { ReadingFormState } from "@/components/reading-form-state";
 import { requireSelfLearner } from "@/lib/account";
 import { guardCreate, readingSaveFailedState } from "@/lib/create-guard";
+import { parseCreateToken } from "@/lib/create-token";
 import { fetchArticle } from "@/lib/fetch-article";
 import { linkFetchRetryAt, recordLinkFetchAttempt } from "@/lib/link-fetch-attempts";
 import { LINK_FETCH_LIMITED_MESSAGE } from "@/lib/link-rate-limit";
@@ -39,7 +40,7 @@ export async function createSelfReadingAction(_prev: ReadingFormState, formData:
         log: (message, fields) => console.error(`createSelfReadingAction: ${message}`, fields),
         logStripFallback: (fields) => logStripFallback(fields),
       }),
-    () => ({ state: readingSaveFailedState(readingFormValues(input)) }),
+    () => ({ state: readingSaveFailedState(readingFormValues(input), parseCreateToken(input.createToken)) }),
     {
       // requireSelfLearner's redirects are errors Next must handle.
       rethrow: unstable_rethrow,

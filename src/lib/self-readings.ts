@@ -4,6 +4,7 @@ import { getEffortCheckModel, getQuestionModel, isQuestionWritingConfigured } fr
 import { effortErrorLogFields } from "./ai/effort-check";
 import { logModelError } from "./ai/errors";
 import { isUuid } from "./classes";
+import { savedCreateFromRow, type SavedCreate } from "./create-token-match";
 import type { GradeLevel } from "./grade-levels";
 import type { StatementExecutor } from "./link-rate-limit";
 import { neonExecutor } from "./neon-executor";
@@ -75,14 +76,15 @@ export async function createSelfReading(
 // The account's reading with this create token (create-token.ts), if
 // any: a read, before the allowance check and any link fetch, so a retry
 // after a lost reply opens its reading without fetching the link again or
-// meeting the limit its first try reached.
+// meeting the limit its first try reached. With the saved fields, so an
+// edited retry is told apart (create-token-match.ts).
 export async function findSelfReadingByToken(
   accountId: string,
   createToken: string,
   execute: StatementExecutor = neonExecutor,
-): Promise<string | undefined> {
+): Promise<SavedCreate | undefined> {
   const [rows = []] = await execute([selfReadingByTokenStatement(accountId, createToken)]);
-  return rows[0] ? String(rows[0].id) : undefined;
+  return rows[0] ? savedCreateFromRow(rows[0]) : undefined;
 }
 
 export type SelfReadingView = {
