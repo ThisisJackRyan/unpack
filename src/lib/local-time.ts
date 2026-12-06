@@ -46,6 +46,14 @@ export function formatNextFree(at: Date, now: Date, timeZone: string, utcLabel =
   if (day === today) return `today at ${time}`;
   if (day === nextDayKey(today)) return `tomorrow at ${time}`;
   const weekday = new Intl.DateTimeFormat("en-US", { timeZone, weekday: "long" }).format(at);
+  // "next Saturday at 9:00 AM" when it is 6+ calendar days away on today's
+  // weekday (in `timeZone`), where "on Saturday" could read as today.
+  // Calendar days, not elapsed hours: a week across a daylight-saving
+  // change is 167 or 169 hours.
+  const sameWeekday = weekday === new Intl.DateTimeFormat("en-US", { timeZone, weekday: "long" }).format(now);
+  let sixDaysOut = today;
+  for (let i = 0; i < 6; i++) sixDaysOut = nextDayKey(sixDaysOut);
+  if (sameWeekday && day >= sixDaysOut) return `next ${weekday} at ${time}`;
   return `on ${weekday} at ${time}`;
 }
 
