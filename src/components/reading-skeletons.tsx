@@ -27,12 +27,13 @@ export function PassageSkeleton() {
   );
 }
 
-// Page 2's loading state: the title and a few question cards. A short
+// Page 2's loading state: the title and a few question cards, as wide as
+// the page (page 2 uses page 1's width, see wide-page.ts). A short
 // one (its render only reads what is saved); if the questions are still
 // being written, the page itself says so.
 export function QuestionsSkeleton() {
   return (
-    <div aria-busy="true" className={`flex flex-col gap-8 ${pulse}`}>
+    <div {...WIDE_PAGE_ATTR} aria-busy="true" className={`flex flex-col gap-8 ${pulse}`}>
       <div className="h-12 w-52 rounded-2xl bg-ink-200" />
       <div className="flex flex-col gap-3">
         <div className="h-5 w-32 rounded-full bg-ink-200" />

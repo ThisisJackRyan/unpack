@@ -11,6 +11,7 @@ import { QuestionsWait } from "@/components/questions-wait";
 import { READINGS_HOME_LABEL, REREAD_LABEL } from "@/components/reread-label";
 import { QuestionsArrived } from "@/components/questions-arrived";
 import { MetaLine } from "@/components/meta-line";
+import { WIDE_PAGE_ATTR } from "@/components/wide-page";
 import { backLink, primaryButtonLarge, secondaryButtonLarge } from "@/components/ui";
 import { requireSelfLearner } from "@/lib/account";
 import { gradeLevelLabel } from "@/lib/grade-levels";
@@ -83,7 +84,7 @@ export default async function SelfQuestionsPage({ params }: Props) {
   const host = sourceHost(reading.sourceUrl);
 
   return (
-    <div className="flex flex-col gap-8">
+    <div {...WIDE_PAGE_ATTR} className="flex flex-col gap-8">
       <Link href={readingPath("self", reading.id)} className={`${backLink} self-start text-lg`}>
         <span aria-hidden="true">←</span> {REREAD_LABEL}
       </Link>
