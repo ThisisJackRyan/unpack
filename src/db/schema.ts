@@ -530,8 +530,9 @@ export const deletedClerkUsers = pgTable(
 // of it. No challenges: a self-learner moves on after the last try.
 
 // One row per reading a self-learner starts. Rows are never deleted by the
-// self-learner (only with the account), so the 5-per-7-days allowance
-// counts these rows by created_at (see src/lib/self-allowance.ts), except
+// self-learner (only with the account), so the 5-per-168-hours allowance
+// (a fixed window, not calendar days) counts these rows by created_at
+// (see src/lib/self-allowance.ts), except
 // those whose slot was given back: slot_released_at is set when a question
 // write was attempted and failed and the reading still has no questions
 // (never when no write was attempted, as at the question limit), and

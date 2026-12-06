@@ -272,7 +272,7 @@ describe("self question statements", () => {
     assert.match(claim.text, /r\.id = \$2::uuid and r\.account_id = \$1::uuid/);
     assert.match(claim.text, /not exists \(select 1 from self_questions q where q\.reading_id = r\.id\)/);
     assert.match(claim.text, /update self_readings set questions_claim_token = \$3::uuid/);
-    assert.deepEqual(claim.params, [ACCOUNT, READING, "t1", CLAIM_STALE_SECONDS, QUESTION_GENERATION_WINDOW_MINUTES, QUESTION_GENERATION_LIMIT, 5, 7]);
+    assert.deepEqual(claim.params, [ACCOUNT, READING, "t1", CLAIM_STALE_SECONDS, QUESTION_GENERATION_WINDOW_MINUTES, QUESTION_GENERATION_LIMIT, 5, 168]);
     assert.match(prune.text, /^delete from question_generation_attempts/);
     assert.match(why.text, /as owned/);
   });
@@ -287,8 +287,8 @@ describe("self question statements", () => {
 
   it("the claim takes a released slot back only while one is free, in the same statement", () => {
     assert.match(claim.text, /set questions_claim_token = \$3::uuid, questions_claimed_at = now\(\), slot_released_at = null/);
-    assert.match(claim.text, /r\.slot_released_at is null or r\.created_at <= now\(\) - make_interval\(days => \$8::int\)/);
-    assert.match(claim.text, /where account_id = \$1::uuid and slot_released_at is null\n    and created_at > now\(\) - make_interval\(days => \$8::int\)\) < \$7::int/);
+    assert.match(claim.text, /r\.slot_released_at is null or r\.created_at <= now\(\) - make_interval\(hours => \$8::int\)/);
+    assert.match(claim.text, /where account_id = \$1::uuid and slot_released_at is null\n    and created_at > now\(\) - make_interval\(hours => \$8::int\)\) < \$7::int/);
     assert.match(why.text, /as slot_free$/);
   });
 
