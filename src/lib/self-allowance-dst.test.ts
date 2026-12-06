@@ -169,9 +169,16 @@ describe("the SQL window agrees with the app", () => {
   // $n::int)` it holds is bound to 168, and none uses days or a literal
   // interval.
   const read = allowanceStatement(ID, FREE);
-  const [, insert, after] = createSelfReadingStatements(ID, DRAFT, FREE);
+  // The create's statements: lock, insert, the create-token lookup (no
+  // window), then where things stand.
+  const [, insert, , after] = createSelfReadingStatements(ID, DRAFT, FREE);
+  const [, insertWithToken] = createSelfReadingStatements(
+    ID,
+    { ...DRAFT, createToken: "00000000-0000-4000-8000-000000000004" },
+    FREE,
+  );
   const [, claim, , why] = selfClaimStatements(ID, READING, "00000000-0000-4000-8000-000000000003", FREE);
-  const statements = { read, insert, after, claim, why };
+  const statements = { read, insert, insertWithToken, after, claim, why };
 
   for (const [name, st] of Object.entries(statements)) {
     it(`${name}: every window is a bound ${SELF_LEARNER_WINDOW_HOURS} hours`, () => {
