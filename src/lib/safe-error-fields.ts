@@ -107,7 +107,12 @@ const MAX_CODE_DIGITS = 4;
 const MAX_CODE_WORD = 20;
 const SQLSTATE_PATTERN = /^[0-9A-Z]{5}$/;
 const NAMED_CODE_PATTERN = /^[A-Z]+[0-9]*(_([A-Z]+[0-9]*|[0-9]+))*$/;
-const KEY_ID_PATTERN = /^(AKIA|ASIA)[A-Z0-9]{12,}$/;
+// An AWS access key id's prefixes: AKIA (a long-term key) and ASIA (a
+// temporary one). Shared with the log text rule in safe-console.ts, which
+// redacts a whole key id (the prefix and exactly 16 more) inside text; a
+// code is held to more, any prefixed code of 12 or more.
+export const AWS_KEY_ID_PREFIX = "(?:AKIA|ASIA)";
+const KEY_ID_PATTERN = new RegExp(`^${AWS_KEY_ID_PREFIX}[A-Z0-9]{12,}$`);
 
 export function isSafeCode(code: unknown): code is string | number {
   if (typeof code === "number") return Number.isInteger(code) && code >= 0 && code <= MAX_CODE_INTEGER;
