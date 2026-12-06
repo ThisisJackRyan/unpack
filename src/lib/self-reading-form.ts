@@ -4,8 +4,10 @@
 // grade to fall back on). Question mode doesn't apply: a self-learner's
 // questions are always their own. Pure, safe to import from client code.
 
-import type { GradeLevel } from "./grade-levels";
+import { isGradeLevel, type GradeLevel } from "./grade-levels";
+import type { Statement } from "./link-rate-limit";
 import {
+  QUESTION_COUNT_DEFAULT,
   validateReadingForm,
   type ReadingFormData,
   type ReadingFormErrors,
@@ -34,4 +36,39 @@ export function validateSoloReadingForm(input: {
     return { ok: false, errors, values: result.values };
   }
   return { ok: true, data: { ...result.data, gradeLevel: result.data.gradeLevel }, values: result.values };
+}
+
+// The level picked on the account's newest reading, to preselect on the
+// next one (the server reads it, see getLastGradeLevel). Scoped to the
+// account in the SQL; uses self_readings_account_id_created_at_idx.
+export function lastGradeLevelStatement(accountId: string): Statement {
+  return {
+    text: `select grade_level from self_readings where account_id = $1::uuid order by created_at desc, id desc limit 1`,
+    params: [accountId],
+  };
+}
+
+// The form's starting reading level: the last reading's level, or "" (no
+// choice yet, so the field stays required) on a first reading or anything
+// unexpected.
+export function initialSoloGradeLevel(rows: Record<string, unknown>[] | undefined): GradeLevel | "" {
+  const level = rows?.[0]?.grade_level;
+  return isGradeLevel(level) ? level : "";
+}
+
+export const SOLO_GRADE_HINT = "Questions are written for this level.";
+export const SOLO_GRADE_REMEMBERED_HINT = "Questions are written for this level. It starts at the one you used last time.";
+
+// /learn/new's starting values: link source, the default count, and the
+// reading level from initialSoloGradeLevel.
+export function newSoloReadingValues(gradeLevel: GradeLevel | ""): ReadingFormValues {
+  return {
+    source: "link",
+    url: "",
+    title: "",
+    bodyText: "",
+    gradeLevel,
+    questionCount: String(QUESTION_COUNT_DEFAULT),
+    questionMode: "shared",
+  };
 }

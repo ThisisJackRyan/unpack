@@ -26,6 +26,7 @@ import {
   type ReadingAllowance,
   type SelfReadingDraft,
 } from "./self-allowance";
+import { initialSoloGradeLevel, lastGradeLevelStatement } from "./self-reading-form";
 import { historyItems, historyStatement, parseSelfResult, type HistoryItem, type SelfReadingResult } from "./self-history";
 import {
   ensureSelfQuestionsWith,
@@ -69,6 +70,16 @@ export async function createSelfReading(
 ): Promise<CreateOutcome> {
   const allowance = currentAllowance();
   return createOutcome(await execute(createSelfReadingStatements(accountId, draft, allowance)), allowance);
+}
+
+// The level the account picked on its newest reading ("" before the
+// first), preselected on /learn/new.
+export async function getLastGradeLevel(
+  accountId: string,
+  execute: StatementExecutor = neonExecutor,
+): Promise<GradeLevel | ""> {
+  const [rows = []] = await execute([lastGradeLevelStatement(accountId)]);
+  return initialSoloGradeLevel(rows);
 }
 
 export type SelfReadingView = {

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { unstable_rethrow } from "next/navigation";
 import { useActionState, useMemo, useRef, useState, type FormEvent } from "react";
 import { GRADE_LEVELS, gradeLevelLabel } from "@/lib/grade-levels";
+import { SOLO_GRADE_HINT, SOLO_GRADE_REMEMBERED_HINT } from "@/lib/self-reading-form";
 import {
   QUESTION_MODES,
   questionModeHint,
@@ -81,6 +82,9 @@ type Props = {
   // (readings.body_trimmed). The note describes the saved text, so it
   // stays while the teacher types; saving changed text clears the flag.
   bodyTrimmed?: boolean;
+  // Solo only: the reading level is preselected from their last reading,
+  // and the hint says so.
+  levelRemembered?: boolean;
 };
 
 function describedBy(...ids: (string | false | undefined)[]) {
@@ -96,6 +100,7 @@ export function ReadingForm({
   initialValues = EMPTY_READING_VALUES,
   sourceHost,
   bodyTrimmed = false,
+  levelRemembered = false,
 }: Props) {
   // A request that fails outright (no answer, a 504, a lapsed session, a
   // deploy) is a message in this form with every value kept, never the
@@ -371,7 +376,7 @@ export function ReadingForm({
               </select>
               {solo && (
                 <p id="grade-hint" className={hint}>
-                  Questions are written for this level.
+                  {levelRemembered ? SOLO_GRADE_REMEMBERED_HINT : SOLO_GRADE_HINT}
                 </p>
               )}
               <ErrorMessage id="grade-error">
