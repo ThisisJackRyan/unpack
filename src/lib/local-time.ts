@@ -39,6 +39,10 @@ export function formatNextFree(at: Date, now: Date, timeZone: string, utcLabel =
   if (day === dayKey(now, timeZone)) return `today at ${time}`;
   if (day === dayKey(new Date(now.getTime() + DAY_MS), timeZone)) return `tomorrow at ${time}`;
   const weekday = new Intl.DateTimeFormat("en-US", { timeZone, weekday: "long" }).format(at);
+  // "next Saturday at 9:00 AM" when it is 6+ days away on today's weekday
+  // (in `timeZone`), where "on Saturday" could read as today.
+  const sameWeekday = weekday === new Intl.DateTimeFormat("en-US", { timeZone, weekday: "long" }).format(now);
+  if (sameWeekday && at.getTime() - now.getTime() >= 6 * DAY_MS) return `next ${weekday} at ${time}`;
   return `on ${weekday} at ${time}`;
 }
 

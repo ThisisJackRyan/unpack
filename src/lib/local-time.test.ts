@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { dateFromRow, formatNextFree, resolveTimeZone, retryAtSentence, withRetryAt, type RetryClock } from "./local-time";
-import { formatNextFree as allowanceFormatNextFree, resolveTimeZone as allowanceResolveTimeZone } from "./self-allowance";
+import { allowanceLimitMessage, formatNextFree as allowanceFormatNextFree, resolveTimeZone as allowanceResolveTimeZone } from "./self-allowance";
 
 const NOW = new Date("2026-10-27T14:30:00Z"); // a Tuesday
 const utc: RetryClock = { now: NOW, timeZone: "UTC", utcLabel: true };
@@ -58,5 +58,41 @@ describe("dateFromRow", () => {
     assert.equal(dateFromRow(""), null);
     assert.equal(dateFromRow("nope"), null);
     assert.equal(dateFromRow(new Date("nope")), null);
+  });
+});
+
+describe("formatNextFree a week out", () => {
+  // Saturday 2026-12-05, 12:00 PM in Chicago (CST, UTC-6).
+  const now = new Date("2026-12-05T18:00:00Z");
+  const chicago: RetryClock = { now, timeZone: "America/Chicago", utcLabel: false };
+
+  it("says next Saturday when it frees up on today's weekday 7 days later", () => {
+    const at = new Date("2026-12-12T21:00:00Z"); // Saturday 3:00 PM in Chicago
+    assert.equal(formatNextFree(at, now, "America/Chicago"), "next Saturday at 3:00 PM");
+    assert.equal(retryAtSentence(at, chicago), "You can try again next Saturday at 3:00 PM.");
+    assert.equal(
+      allowanceLimitMessage(5, formatNextFree(at, now, "America/Chicago")),
+      "You’ve read 5 this week. Your next one frees up next Saturday at 3:00 PM.",
+    );
+    assert.equal(formatNextFree(at, now, "UTC", true), "next Saturday at 9:00 PM UTC");
+  });
+
+  it("still says on <weekday> when it is 3 days away", () => {
+    assert.equal(formatNextFree(new Date("2026-12-08T21:00:00Z"), now, "America/Chicago"), "on Tuesday at 3:00 PM");
+  });
+
+  it("still says on <weekday> 6 days away on a different weekday", () => {
+    assert.equal(formatNextFree(new Date("2026-12-11T18:00:00Z"), now, "America/Chicago"), "on Friday at 12:00 PM");
+  });
+
+  it("compares weekdays in the reader's zone, not UTC", () => {
+    // Saturday 9:00 PM in Chicago, but already Sunday 3:00 AM in UTC.
+    const lateSaturday = new Date("2026-12-13T03:00:00Z");
+    assert.equal(formatNextFree(lateSaturday, now, "America/Chicago"), "next Saturday at 9:00 PM");
+    assert.equal(formatNextFree(lateSaturday, now, "UTC"), "on Sunday at 3:00 AM");
+    // Friday 9:00 PM in Chicago, but already Saturday 3:00 AM in UTC.
+    const lateFriday = new Date("2026-12-12T03:00:00Z");
+    assert.equal(formatNextFree(lateFriday, now, "America/Chicago"), "on Friday at 9:00 PM");
+    assert.equal(formatNextFree(lateFriday, now, "UTC"), "next Saturday at 3:00 AM");
   });
 });
