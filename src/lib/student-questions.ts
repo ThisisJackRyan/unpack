@@ -13,6 +13,9 @@ import {
   claimOutcome,
   claimStatements,
   commitStatements,
+  ensureStudentQuestionsWith,
+  generationStateFromRow,
+  generationStateStatement,
   getOrCreateStudentQuestionsWith,
   releaseStatement,
   studentContextStatement,
@@ -21,6 +24,9 @@ import {
   takeOverStatements,
   throttledUntilStatement,
   type StudentQuestionStore,
+  type EnsureResult,
+  type StudentQuestion,
+  type StudentQuestionDeps,
   type StudentQuestionWriter,
   type StudentQuestionsResult,
 } from "./student-questions-core";
@@ -30,6 +36,7 @@ import {
 // Called by the student reading page (src/lib/student-readings.ts).
 
 export type {
+  EnsureResult,
   StudentQuestion,
   StudentQuestionsResult,
 } from "./student-questions-core";
@@ -82,6 +89,10 @@ export function postgresStudentQuestionStore(
       const [row] = await one(throttledUntilStatement(readingId, studentId));
       return dateFromRow(row?.retry_at);
     },
+    async generationState(readingId, studentId) {
+      const [row] = await one(generationStateStatement(readingId, studentId));
+      return generationStateFromRow(row);
+    },
   };
 }
 
@@ -130,8 +141,34 @@ export async function getOrCreateStudentQuestions(
   options: GetStudentQuestionsOptions = {},
 ): Promise<StudentQuestionsResult> {
   if (!isUuid(readingId) || !isUuid(studentId)) return { status: "not_found" };
+  return getOrCreateStudentQuestionsWith(readingId, studentId, studentDeps(readingId, options));
+}
+
+// The two-page flow's entry (see ensureStudentQuestionsWith): page 1 kicks
+// it in after(), page 2's poll asks it, and Try again passes retry.
+export async function ensureStudentQuestions(
+  readingId: string,
+  studentId: string,
+  options: GetStudentQuestionsOptions & { retry?: boolean } = {},
+): Promise<EnsureResult> {
+  if (!isUuid(readingId) || !isUuid(studentId)) return { status: "not_found" };
+  return ensureStudentQuestionsWith(readingId, studentId, studentDeps(readingId, options), { retry: options.retry });
+}
+
+// The student's saved set, or none: a read only, for page 2's first
+// render (never writes, never waits on the model).
+export async function readStudentQuestions(
+  readingId: string,
+  studentId: string,
+  store: StudentQuestionStore = postgresStudentQuestionStore(),
+): Promise<StudentQuestion[]> {
+  if (!isUuid(readingId) || !isUuid(studentId)) return [];
+  return store.readQuestions(readingId, studentId);
+}
+
+function studentDeps(readingId: string, options: GetStudentQuestionsOptions): StudentQuestionDeps {
   const write = options.write ?? modelWriter(readingId);
-  return getOrCreateStudentQuestionsWith(readingId, studentId, {
+  return {
     store: options.store ?? postgresStudentQuestionStore(),
     write: (context, hooks) => {
       options.onWrite?.();
@@ -142,5 +179,5 @@ export async function getOrCreateStudentQuestions(
     configured: options.write ? true : isQuestionWritingConfigured(),
     onErrorFields: (fields) =>
       logModelError("getOrCreateStudentQuestions: write failed", { ...fields, readingId }),
-  });
+  };
 }

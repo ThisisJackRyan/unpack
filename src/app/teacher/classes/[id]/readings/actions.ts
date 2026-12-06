@@ -1,6 +1,11 @@
 "use server";
 
+import { after } from "next/server";
 import { redirect, unstable_rethrow } from "next/navigation";
+import { isQuestionWritingConfigured } from "@/lib/ai/client";
+import type { GradeLevel } from "@/lib/grade-levels";
+import { startTeacherSetAfterCreate } from "@/lib/create-then-generate";
+import { claimSharedGeneration, writeClaimedSharedSet } from "@/lib/shared-generation-db";
 import { getClassForTeacher } from "@/lib/classes";
 import { guardCreate, readingSaveFailedState } from "@/lib/create-guard";
 import { fetchArticle } from "@/lib/fetch-article";
@@ -40,11 +45,19 @@ export async function createReading(
   formData: FormData,
 ): Promise<ReadingFormState> {
   const input = readingFormInput(formData);
+  // Who and which class, for the background write below.
+  const owned: { current: { teacherId: string; classGrade: GradeLevel } | null } = { current: null };
   const result = await guardCreate(
     (preWrite) =>
       createTeacherReadingWith(classId, input, preWrite, {
         requireTeacher: getOrCreateTeacher,
-        ownsClass: async (id, teacherId) => !!(await getClassForTeacher(id, teacherId)),
+        // The flow bounds this with withDeadline, as before; it also notes
+        // the class grade for the background write.
+        ownsClass: (id, teacherId) =>
+          getClassForTeacher(id, teacherId).then((found) => {
+            if (found) owned.current = { teacherId, classGrade: found.gradeLevel };
+            return !!found;
+          }),
         findByCreateToken: (id, teacherId, createToken) => findReadingByToken(id, teacherId, createToken),
         recordLinkFetch: (teacherId) => recordLinkFetchAttempt(teacherId),
         linkLimitedMessage: async (teacherId) =>
@@ -63,13 +76,20 @@ export async function createReading(
   );
   if ("state" in result) return result.state;
 
-  // "Create & generate": the reading page starts writing the shared set
-  // with the same action as its Generate button (same checks and limits).
-  // A per-student reading has no set to write, so it just saves. A retry
-  // that lands on the reading already saved (its create token) keeps the
-  // flag: the page writes the set only for a shared draft with none yet.
-  const generate = formData.get("then") === "generate" && result.questionMode === "shared";
-  redirect(`/teacher/classes/${classId}/readings/${result.readingId}${generate ? `?${GENERATE_FLAG}=1` : ""}`);
+  // "Create & generate": the shared set starts writing right away, after
+  // this action answers, so the reading page opens with "Writing
+  // questions…" and fills in by itself. A per-student reading has no set
+  // to write, so it just saves. A retry that landed on the reading already
+  // saved (its create token) starts nothing and takes no claim: see
+  // startTeacherSetAfterCreate.
+  const flag = await startTeacherSetAfterCreate(classId, result, formData.get("then") === "generate", owned.current, {
+    isConfigured: isQuestionWritingConfigured,
+    claim: (ref) => claimSharedGeneration(ref, true),
+    write: (ref, token, set) => writeClaimedSharedSet(ref, token, set),
+    schedule: (task) => after(task),
+    logClaimFailed: (fields) => console.error("createReading: claimSharedGeneration failed", fields),
+  });
+  redirect(`/teacher/classes/${classId}/readings/${result.readingId}${flag ? `?${GENERATE_FLAG}=1` : ""}`);
 }
 
 export async function updateReading(

@@ -13,6 +13,11 @@ import { withRetryAt } from "@/lib/local-time";
 import { requestRetryClock } from "@/lib/request-time-zone";
 import { safeErrorFields } from "@/lib/safe-error-fields";
 import { ANSWERS_FIX_MESSAGE, answerEntries } from "@/lib/validate-answers";
+import type { QuestionsStatus } from "@/lib/questions-poll";
+import { selfQuestionsStatus } from "@/lib/questions-status";
+import { questionsPath } from "@/lib/reading-routes";
+import { ensureSelfQuestions } from "@/lib/self-readings";
+import { elapsedMs, logAnswerCheck, monotonicNow } from "@/lib/timing-log";
 
 // Checks every answer at once (one effort check) and saves the try, with
 // all the student rules enforced in submitSelfAnswers (owner, these exact
@@ -41,10 +46,18 @@ async function checkSelfAnswers(readingId: string, formData: FormData, preCheck:
   // but filling the outage window), so don't start one.
   if (!isQuestionWritingConfigured()) return { message: CHECK_FAILED_MESSAGE };
 
+  const started = monotonicNow();
   const result = await submitSelfAnswers(account.id, readingId, answerEntries(formData.entries()), { preCheck });
+  logAnswerCheck({
+    readingId,
+    path: "self",
+    outcome: result.status,
+    passed: result.status === "checked" ? result.passed : undefined,
+    durationMs: elapsedMs(started),
+  });
   // A saved try, or the page may have moved on: show where things stand.
   if (refreshesPage(result)) {
-    revalidatePath(`/learn/r/${readingId}`);
+    revalidatePath(questionsPath("self", readingId));
     revalidatePath("/learn");
   }
   switch (result.status) {
@@ -65,5 +78,21 @@ async function checkSelfAnswers(readingId: string, formData: FormData, preCheck:
       return { limit: withRetryAt(soloSubmitMessage(result.status), result.retryAt, await requestRetryClock()) };
     default:
       return { message: soloSubmitMessage(result.status) };
+  }
+}
+
+// Page 2's wait (QuestionsWait), as the class questionsStatusAction: where
+// the questions stand, starting the write if nothing has, or another one
+// when `retry`. Idempotent (see ensureSelfQuestionsWith). Never throws,
+// except requireSelfLearner's redirects: a failed lookup is "pending".
+export async function selfQuestionsStatusAction(readingId: string, retry: boolean): Promise<QuestionsStatus> {
+  const account = await requireSelfLearner();
+  try {
+    const result = await ensureSelfQuestions(account.id, readingId, { retry: retry === true });
+    return selfQuestionsStatus(result, await requestRetryClock());
+  } catch (error) {
+    unstable_rethrow(error);
+    console.error("selfQuestionsStatusAction: status failed", { ...safeErrorFields(error), readingId });
+    return { kind: "pending" };
   }
 }

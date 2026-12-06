@@ -49,11 +49,15 @@ export type TeacherCreateDeps = {
 };
 
 // existing: the reading this create's token was already on (a retry),
-// opened as it was saved. questionMode: the mode this form asked for (the
-// reading page checks the saved one before acting on "Create & generate").
+// opened as it was saved; nothing was inserted, so there is no draft and
+// nothing new to write questions for (see startTeacherSetAfterCreate).
+// Otherwise draft is exactly the row this create inserted (the insert's
+// parameters), which the background set write uses. questionMode: the
+// mode this form asked for.
 export type TeacherCreateResult =
   | { state: ReadingFormState }
-  | { readingId: string; questionMode: QuestionMode; existing: boolean };
+  | { readingId: string; questionMode: QuestionMode; existing: true }
+  | { readingId: string; questionMode: QuestionMode; existing: false; draft: ReadingDraft };
 
 export async function createTeacherReadingWith(
   classId: string,
@@ -114,6 +118,8 @@ export async function createTeacherReadingWith(
     // The index's backstop: a create with the same token committed first.
     // Its reading is this create's reading.
     if (createToken && isCreateTokenConflict(error, READINGS_CREATE_TOKEN_INDEX)) {
+      // A failed lookup here is swallowed: it falls through to the normal
+      // save-failed state below, as any failed insert does.
       const existing = await deps.findByCreateToken(classId, teacher.id, createToken).catch(() => undefined);
       if (existing) {
         noteStripFallback();
@@ -126,5 +132,6 @@ export async function createTeacherReadingWith(
   }
   noteStripFallback(created && !created.existing ? created.id : undefined);
   if (!created) return { state: { errors: { form: CLASS_NOT_FOUND_MESSAGE }, values } };
-  return { readingId: created.id, questionMode: data.questionMode, existing: created.existing };
+  if (created.existing) return opened(created.id);
+  return { readingId: created.id, questionMode: data.questionMode, existing: false, draft };
 }

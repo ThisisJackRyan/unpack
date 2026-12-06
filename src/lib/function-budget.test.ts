@@ -8,9 +8,14 @@ import { FETCH_DEADLINE_MS } from "./safe-fetch";
 import { EFFORT_CLAIM_STALE_SECONDS } from "./submit-answers-core";
 
 // The pages whose server action runs the answer check (the action runs in
-// the page's function, under its maxDuration). Next needs maxDuration as
-// a literal in the page, so it's read from the source.
-const CHECK_PAGES = ["src/app/c/r/[readingId]/page.tsx", "src/app/learn/r/[readingId]/page.tsx"];
+// the page's function, under its maxDuration): the questions pages (page
+// 2), whose status action may also write the questions. Next needs
+// maxDuration as a literal in the page, so it's read from the source.
+const CHECK_PAGES = ["src/app/c/r/[readingId]/questions/page.tsx", "src/app/learn/r/[readingId]/questions/page.tsx"];
+
+// The passage pages (page 1): they start the question write in after(),
+// which runs in the same function.
+const PASSAGE_PAGES = ["src/app/c/r/[readingId]/page.tsx", "src/app/learn/r/[readingId]/page.tsx"];
 
 // The pages whose server action creates a reading (create-guard.ts): the
 // lookups before the insert, a link fetch, the insert, the redirect.
@@ -43,8 +48,16 @@ describe("function budget", () => {
       assert.ok((PRE_CHECK_DEADLINE_MS + EFFORT_CHECK_DEADLINE_MS) / 1000 + DB_AND_RENDER_SECONDS <= seconds);
       // A live claim is never stale while its check can still run.
       assert.ok(EFFORT_CLAIM_STALE_SECONDS * 1000 > EFFORT_CHECK_DEADLINE_MS);
-      // The first open may write questions in the same function.
-      assert.ok(QUESTION_WRITE_DEADLINE_MS / 1000 < seconds);
+      // The status action may write questions in the same function.
+      assert.ok(QUESTION_WRITE_DEADLINE_MS / 1000 + DB_AND_RENDER_SECONDS <= seconds);
+    });
+  }
+
+  for (const path of PASSAGE_PAGES) {
+    it(`the background question write ends before ${path}'s maxDuration`, () => {
+      const seconds = maxDuration(path);
+      assert.ok(seconds <= HOBBY_FLUID_MAX_SECONDS);
+      assert.ok(QUESTION_WRITE_DEADLINE_MS / 1000 + DB_AND_RENDER_SECONDS <= seconds);
     });
   }
 
@@ -53,6 +66,8 @@ describe("function budget", () => {
       const seconds = maxDuration(path);
       assert.ok(seconds <= HOBBY_FLUID_MAX_SECONDS);
       assert.ok((PRE_WRITE_DEADLINE_MS + FETCH_DEADLINE_MS) / 1000 + DB_AND_RENDER_SECONDS <= seconds);
+      // Then the questions, written in after() in the same function.
+      assert.ok((PRE_WRITE_DEADLINE_MS + FETCH_DEADLINE_MS + QUESTION_WRITE_DEADLINE_MS) / 1000 + DB_AND_RENDER_SECONDS <= seconds);
     });
   }
 

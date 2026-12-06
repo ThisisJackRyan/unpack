@@ -317,6 +317,11 @@ describe("safeErrorFields message", () => {
       // An allowed class whose message isn't exactly a listed one.
       Object.assign(new DeadlineError(), { message: `pre-check deadline passed for ${CLERK_ID}` }),
       Object.assign(new FetchArticleError("blocked"), { message: READING_TEXT }),
+      // A listed message with a label in it, or text after it.
+      Object.assign(new DeadlineError(), { message: "createReading: pre-check deadline passed" }),
+      Object.assign(new DbReadTimeoutError(1000), { message: "Uncaught database read timed out" }),
+      Object.assign(new DeadlineError(), { message: "pre-check deadline passed\ncreateReading" }),
+      Object.assign(new FetchArticleError("timeout"), { message: "createReading: fetch article failed: timeout" }),
       // A listed message on a class that isn't allowed.
       new Error("pre-check deadline passed"),
       READING_TEXT,

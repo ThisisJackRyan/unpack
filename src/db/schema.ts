@@ -120,6 +120,17 @@ export const readings = pgTable(
     questionCount: integer("question_count").notNull().default(3),
     questionMode: questionModeEnum("question_mode").notNull().default("shared"),
     status: readingStatusEnum("status").notNull().default("draft"),
+    // The claim that makes a shared ("Same for everyone") draft's set
+    // generate at most once at a time, whether it was started in the
+    // background after "Create & generate" or by the Generate button (see
+    // src/lib/shared-generation.ts). Cleared when the write ends; a claim
+    // older than CLAIM_STALE_SECONDS belongs to a stopped function and may
+    // be taken over.
+    questionsClaimToken: uuid("questions_claim_token"),
+    questionsClaimedAt: timestamp("questions_claimed_at", { withTimezone: true }),
+    // Why the last background write failed (a QuestionErrorKind, or
+    // "rate_limited"), for the teacher's panel; cleared by the next claim.
+    questionsError: text("questions_error"),
     // The new reading form's create token (src/lib/create-token.ts): a
     // retry with the same token lands on this reading. Unique per class
     // where set; null for readings created without one.

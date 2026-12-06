@@ -224,6 +224,105 @@ describe("sanitizeLogArgs", () => {
     }
   });
 
+  it("redacts a labeled error line whose message isn't exactly an allow-listed one", () => {
+    for (const text of [
+      "createReading: TypeError: Cannot read properties of undefined (reading 'Maya Ro')",
+      "createReading: TypeError: Cannot read properties of Maya Ro",
+      "Uncaught TypeError: Maya Ro is not a function",
+      "Uncaught createReading: TypeError: Maya Ro is not a function",
+      "[createReading] RangeError: Maya Ro is out of bounds",
+      "createReading failed: TypeError: Maya Ro",
+      "questions.generate: Error [ERR_FAKE]: Maya Ro",
+      "note: TypeError: x",
+      "Student Maya Ro, SyntaxError: Unexpected token",
+      "x_TypeError: Maya Ro",
+      // A fixed message under a class that isn't allowed in the line
+      // still needs the whole line to be fixed text.
+      "createReading: TypeError: DeadlineError: pre-check deadline passed",
+      // A plain line first does not keep a labeled one after it.
+      "where: createReading\ncreateReading: TypeError: Maya Ro",
+      "createReading: DeadlineError: pre-check deadline passed\u2028createReading: TypeError: Maya Ro",
+    ]) {
+      assert.equal(looksLikeErrorDump(text), true, text);
+      assert.equal(redactLogText(text), REDACTED_TEXT, text);
+      assert.equal(sanitizeLogArg(text), REDACTED_TEXT, text);
+    }
+  });
+
+  it("keeps an allow-listed message behind a code-name label or Uncaught", () => {
+    for (const text of [
+      "createReading: DeadlineError: pre-check deadline passed",
+      "Uncaught DbReadTimeoutError: database read timed out",
+      "Uncaught createReading: DbReadTimeoutError: database read timed out",
+      "questions.generate: FetchArticleError: fetch article failed: timeout",
+      "join_code: JoinCodeExhaustedError: Could not generate a unique join code in 5 attempts",
+      "  createReading: Error: AI_GATEWAY_API_KEY is not set",
+      "createReading: DeadlineError: pre-check deadline passed\nUncaught DbReadTimeoutError: database read timed out",
+    ]) {
+      assert.equal(looksLikeErrorDump(text), false, text);
+      assert.equal(redactLogText(text), text, text);
+      assert.equal(sanitizeLogArg(text), text, text);
+    }
+  });
+
+  it("redacts text after an allow-listed message, labeled or not", () => {
+    for (const text of [
+      "DeadlineError: pre-check deadline passed for Maya Ro",
+      "createReading: DeadlineError: pre-check deadline passed for Maya Ro",
+      "Uncaught DbReadTimeoutError: database read timed out (Maya Ro)",
+      "Uncaught createReading: DbReadTimeoutError: database read timed out.",
+      "createReading: DeadlineError: pre-check deadline passed ",
+    ]) {
+      assert.equal(looksLikeErrorDump(text), true, text);
+      assert.equal(sanitizeLogArg(text), REDACTED_TEXT, text);
+    }
+  });
+
+  it("redacts an allow-listed message behind a label that isn't a plain code name", () => {
+    for (const text of [
+      "Maya Ro: DeadlineError: pre-check deadline passed",
+      // A capitalized word reads as a name.
+      "Maya: DeadlineError: pre-check deadline passed",
+      // Digits: a Clerk id or a token.
+      `${CLERK_ID}: DeadlineError: pre-check deadline passed`,
+      "maya@x.com: DeadlineError: pre-check deadline passed",
+      "createReading failed: DeadlineError: pre-check deadline passed",
+      "[createReading] DeadlineError: pre-check deadline passed",
+      "Uncaught (in promise) DeadlineError: pre-check deadline passed",
+      "a: b: DeadlineError: pre-check deadline passed",
+    ]) {
+      assert.equal(looksLikeErrorDump(text), true, text);
+      assert.equal(sanitizeLogArg(text), REDACTED_TEXT, text);
+    }
+  });
+
+  it("still keeps plain text with colons and no error class", () => {
+    for (const text of [
+      "where: createReading",
+      "questions.generate: done",
+      "createReading: insertReading failed",
+      "createReading: error: retrying",
+      "Errors: none",
+      "TypeError:no space",
+    ]) {
+      assert.equal(looksLikeErrorDump(text), false, text);
+      assert.equal(sanitizeLogArg(text), text, text);
+    }
+  });
+
+  it("checks error lines in linear time on long hostile text", () => {
+    for (const text of [
+      "a".repeat(100_000) + "Error",
+      "Error [".repeat(20_000),
+      " ".repeat(100_000) + "TypeError",
+      "x: ".repeat(30_000) + "TypeError: y",
+    ]) {
+      const start = performance.now();
+      looksLikeErrorDump(text);
+      assert.ok(performance.now() - start < 500, `${text.slice(0, 20)}... took too long`);
+    }
+  });
+
   it("FIXED_ERROR_MESSAGES holds our own classes' messages exactly", () => {
     const own = [
       new DeadlineError(),
@@ -322,6 +421,60 @@ describe("sanitizeLogArgs", () => {
     assert.match(text, /NeonDbError/);
     assert.match(text, /57P01/);
     assert.match(text, /2753368539/);
+  });
+});
+
+describe("labeled error text through the console", () => {
+  const NAME = "Maya Ro";
+
+  it("logs an allowed class with a labeled message as safe fields, without the message", () => {
+    const error = Object.assign(new DeadlineError(), { message: `createReading: pre-check deadline passed` });
+    const labeledPii = Object.assign(new DbReadTimeoutError(1000), { message: `createReading: database read timed out for ${NAME}` });
+    assert.deepEqual(sanitizeLogArg(error), { name: "DeadlineError", causes: [], timedOut: true });
+    assert.equal("message" in (sanitizeLogArg(labeledPii) as object), false);
+
+    const { target, output } = capturingConsole();
+    installSafeConsole(target);
+    target.error(error);
+    target.error("%s", error);
+    target.error(labeledPii);
+    const text = output();
+    assert.ok(!text.includes("createReading"), text);
+    assert.ok(!text.includes(NAME), text);
+    assert.match(text, /DeadlineError/);
+  });
+
+  it("redacts a labeled line in a string argument and in an error-like object", () => {
+    const { target, output } = capturingConsole();
+    installSafeConsole(target);
+    target.error(`createReading: TypeError: Cannot read properties of ${NAME}`);
+    target.error("createReading failed:", `Uncaught TypeError: ${NAME} is not a function`);
+    target.error("%s", `createReading: DeadlineError: pre-check deadline passed for ${NAME}`);
+    target.warn({ where: "createReading", text: `[createReading] RangeError: ${NAME}` });
+    target.error({ name: "TypeError", message: `createReading: ${NAME}` });
+    const text = output();
+    assert.ok(!text.includes(NAME), text);
+    assert.ok(text.includes(REDACTED_TEXT));
+    assert.ok(text.includes("createReading failed:"));
+  });
+
+  it("redacts the values of a format string that becomes error text", () => {
+    assert.deepEqual(sanitizeLogArgs(["%s: TypeError: %s", "createReading", NAME, 3]), [REDACTED_TEXT, REDACTED_TEXT, REDACTED_TEXT, 3]);
+    assert.deepEqual(sanitizeLogArgs([false, "createReading: TypeError: %s", NAME], 1), [false, REDACTED_TEXT, REDACTED_TEXT]);
+    // A format string that is kept, or one with no "%", leaves the rest alone.
+    assert.deepEqual(sanitizeLogArgs(["createReading: %s", "done"]), ["createReading: %s", "done"]);
+    assert.deepEqual(sanitizeLogArgs(["TypeError: oops", "createReading"]), [REDACTED_TEXT, "createReading"]);
+
+    const { target, output } = capturingConsole();
+    installSafeConsole(target);
+    target.error("%s: TypeError: %s", "createReading", NAME);
+    target.error("createReading: TypeError: Cannot read properties of %s", NAME);
+    target.assert(false, "Uncaught TypeError: %s is not a function", NAME);
+    target.error("createReading: DeadlineError: %s", "pre-check deadline passed");
+    const text = output();
+    assert.ok(!text.includes(NAME), text);
+    // "%s" is not a fixed message, even when its value would be one.
+    assert.ok(!text.includes("pre-check deadline passed"), text);
   });
 });
 

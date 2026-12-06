@@ -6,6 +6,11 @@
 //   stale claim is taken over (and the old holder can't save); a failed
 //   model call releases the claim; a student from another class is
 //   "not_allowed".
+// - ensureStudentQuestions (the two-page flow's background kick): page 1's
+//   after(), page 2's polls, all at once -> one claim, one model call;
+//   a failed write is "failed" (no model call) until Try again.
+// - The shared set's claim (claimSharedGeneration): parallel claims -> one
+//   wins and is counted once; a stale claim is retaken.
 // - The per-reading cap: --cap-students parallel first opens by distinct
 //   students on one reading -> exactly STUDENT_SETS_PER_READING_LIMIT sets,
 //   the rest "limit_reached".
@@ -52,9 +57,11 @@ import { updateClassSettings } from "@/lib/classes";
 import { saveReadingEdit } from "@/lib/readings";
 import type { ReadingRef } from "@/lib/shared-questions";
 import {
+  ensureStudentQuestions,
   getOrCreateStudentQuestions,
   postgresStudentQuestionStore,
 } from "@/lib/student-questions";
+import { claimSharedGeneration, releaseSharedClaim } from "@/lib/shared-generation-db";
 import {
   CLAIM_STALE_SECONDS,
   STUDENT_SETS_PER_READING_LIMIT,
@@ -146,7 +153,7 @@ async function setup(): Promise<{ readingId: string; students: string[]; otherSt
     values (${classId}, 'Draft per-student', ${BODY}, ${COUNT}, 'per_student', 'draft')
     returning id`);
   const students: string[] = [];
-  for (let i = 0; i < STUDENTS + 3; i++) {
+  for (let i = 0; i < STUDENTS + 5; i++) {
     const { id } = await one<{ id: string }>(sql`
       insert into students (class_id, first_name, last_initials, name_key, session_token_hash)
       values (${classId}, ${`Kid${i}`}, 'Q', ${`kid${i} q`}, ${`hash_${RUN_ID}_${i}`})
@@ -274,6 +281,62 @@ async function checkNotFound(readingId: string, draftId: string, otherStudent: s
   const rows = await sql`
     select 1 from question_generations where reading_id = ${readingId} and student_id = ${otherStudent}`;
   check(claim === "refused" && rows.length === 0, `direct claim for another class's student: ${claim}, rows ${rows.length}`);
+}
+
+async function checkBackgroundKick(readingId: string, studentId: string, failStudent: string) {
+  console.log("\n== BACKGROUND KICK (page 1 after() + page 2 polls) ==");
+  const settled = await Promise.all(
+    Array.from({ length: 12 }, () => ensureStudentQuestions(readingId, studentId, { write: mockWriter(studentId) })),
+  );
+  const calls = modelCalls.get(studentId) ?? 0;
+  const callRows = await one<{ n: number }>(sql`
+    select count(*)::int as n from student_question_calls where reading_id = ${readingId} and student_id = ${studentId}`);
+  check(calls === 1 && callRows.n === 1, `12 concurrent kicks: model calls ${calls}, call rows ${callRows.n} (want 1, 1)`);
+  check(
+    settled.every((r) => r.status === "ready" || r.status === "pending") && settled.some((r) => r.status === "ready"),
+    `kicks answer ready or pending: ${[...new Set(settled.map((r) => r.status))].join(",")}`,
+  );
+
+  const failed = await ensureStudentQuestions(readingId, failStudent, { write: mockWriter(failStudent, true) });
+  const again = await ensureStudentQuestions(readingId, failStudent, { write: mockWriter(failStudent) });
+  check(
+    failed.status === "error" && again.status === "failed" && modelCalls.get(failStudent) === 1,
+    `failed write recorded: ${failed.status}, then ${again.status} with no model call (calls ${modelCalls.get(failStudent)})`,
+  );
+  const retry = await ensureStudentQuestions(readingId, failStudent, { write: mockWriter(failStudent), retry: true });
+  check(retry.status === "ready" && modelCalls.get(failStudent) === 2, `Try again writes: ${retry.status}`);
+}
+
+async function checkSharedClaim() {
+  console.log("\n== SHARED SET CLAIM ==");
+  const { id: readingId } = await one<{ id: string }>(sql`
+    insert into readings (class_id, title, body_text, question_count, question_mode, status)
+    values (${classId}, 'Shared claim', ${BODY}, ${COUNT}, 'shared', 'draft')
+    returning id`);
+  const ref: ReadingRef = { classId, readingId, teacherId };
+  const before = await one<{ n: number }>(sql`
+    select count(*)::int as n from question_generation_attempts where teacher_id = ${teacherId}`);
+  const starts = await Promise.all(Array.from({ length: 10 }, () => claimSharedGeneration(ref, true)));
+  const after = await one<{ n: number }>(sql`
+    select count(*)::int as n from question_generation_attempts where teacher_id = ${teacherId}`);
+  const claimed = starts.filter((s) => s.status === "claimed");
+  check(claimed.length === 1, `10 parallel claims: ${claimed.length} claimed (want 1), rest ${[...new Set(starts.map((s) => s.status))].join(",")}`);
+  check(after.n - before.n <= 1, `counted ${after.n - before.n} generation (pruning aside, at most 1)`);
+  await sql`update readings set questions_claimed_at = now() - make_interval(secs => ${CLAIM_STALE_SECONDS + 5}) where id = ${readingId}`;
+  const retaken = await claimSharedGeneration(ref, true);
+  check(retaken.status === "claimed", `stale claim retaken: ${retaken.status}`);
+  const old = claimed[0];
+  if (old?.status === "claimed") await releaseSharedClaim(ref, old.token, "failed");
+  const row = await one<{ token: string | null; error: string | null }>(sql`
+    select questions_claim_token as token, questions_error as error from readings where id = ${readingId}`);
+  check(
+    retaken.status === "claimed" && row.token === retaken.token && row.error === null,
+    "the old holder's release changes nothing",
+  );
+  if (retaken.status === "claimed") await releaseSharedClaim(ref, retaken.token, "timeout");
+  const released = await one<{ token: string | null; error: string | null }>(sql`
+    select questions_claim_token as token, questions_error as error from readings where id = ${readingId}`);
+  check(released.token === null && released.error === "timeout", `released with its failure: ${released.error}`);
 }
 
 function throttled(limit: number): StatementExecutor {
@@ -574,16 +637,20 @@ async function main(): Promise<void> {
   try {
     const { readingId, students, otherStudent, draftId } = await setup();
     const raceStudents = students.slice(0, STUDENTS);
-    const [staleStudent, failStudent, spare] = students.slice(STUDENTS);
+    const [staleStudent, failStudent, spare, kickStudent, kickFailStudent] = students.slice(STUDENTS);
     await checkStudentRaces(readingId, raceStudents);
     await checkStaleTakeover(readingId, staleStudent);
     await checkFailureReleases(readingId, failStudent);
     await checkNotFound(readingId, draftId, otherStudent, spare);
+    await checkBackgroundKick(readingId, kickStudent, kickFailStudent);
     await checkCap();
     // The local neon-proxy needs time for the Postgres backends from the cap
     // race to exit; without this pause the burst below hit proxy connection
     // churn (the earlier 33 errors), not the limiter.
     await new Promise((resolve) => setTimeout(resolve, 2_000));
+    // Before the rate limit check, which fills this teacher's limit.
+    await checkSharedClaim();
+    await sql`delete from question_generation_attempts where teacher_id = ${teacherId}`;
     await checkRateLimit();
     await checkShared();
     await checkClassGrade();

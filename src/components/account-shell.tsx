@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { UserButton } from "@clerk/nextjs";
 import { Logo } from "./logo";
+import { WIDE_PAGE_WIDTH } from "./wide-page";
 import { focusRing } from "./ui";
 
 export type ShellLink = { href: string; label: string };
@@ -19,9 +20,9 @@ export function AccountShell({
   children: React.ReactNode;
 }) {
   return (
-    <div className="flex min-h-full flex-1 flex-col bg-ink-50 text-lg text-ink-900">
+    <div className="group/shell flex min-h-full flex-1 flex-col bg-ink-50 text-lg text-ink-900">
       <header className="border-b-2 border-ink-200 bg-white">
-        <div className="mx-auto flex h-16 w-full max-w-3xl items-center justify-between gap-4 px-6">
+        <div className={`mx-auto flex h-16 w-full max-w-3xl items-center justify-between gap-4 px-6 ${WIDE_PAGE_WIDTH}`}>
           <Logo href={homeHref} />
           <div className="flex items-center gap-1 sm:gap-2">
             {links.length > 0 && (
@@ -41,7 +42,7 @@ export function AccountShell({
           </div>
         </div>
       </header>
-      <main className="mx-auto w-full max-w-3xl flex-1 px-6 py-10 sm:py-14">{children}</main>
+      <main className={`mx-auto w-full max-w-3xl flex-1 px-6 py-10 sm:py-14 ${WIDE_PAGE_WIDTH}`}>{children}</main>
     </div>
   );
 }

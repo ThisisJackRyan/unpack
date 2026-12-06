@@ -14,11 +14,13 @@ export const metadata: Metadata = {
 
 // The create action runs in this page's function: its lookups give up at
 // PRE_WRITE_DEADLINE_MS (10s), a link fetch at FETCH_DEADLINE_MS (8s), then
-// one insert and the redirect. 60 leaves room for those, and ends a hung
-// request (a 504 the form shows as no reply, with everything kept) a lot
-// sooner than the platform's default. src/lib/function-budget.test.ts adds
-// it up.
-export const maxDuration = 60;
+// one insert and the redirect. After the redirect is sent, the action
+// starts writing the questions in the background (after()), which counts
+// toward this function's time and ends by QUESTION_WRITE_DEADLINE_MS
+// (110s): 180 leaves room for all of it, under Vercel Hobby's 300s with
+// Fluid compute. A hung create still shows as no reply in the form, by the
+// form's own timeout. src/lib/function-budget.test.ts adds it up.
+export const maxDuration = 180;
 
 export default async function NewReadingPage({ params }: Props) {
   const { id } = await params;

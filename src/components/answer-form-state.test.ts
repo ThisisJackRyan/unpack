@@ -204,7 +204,7 @@ describe("withCheckFallback", () => {
       // and the network: at least 15s for those.
       const serverWorstCase = PRE_CHECK_DEADLINE_MS + EFFORT_CHECK_DEADLINE_MS + 15_000;
       assert.ok(CLIENT_CHECK_TIMEOUT_MS >= serverWorstCase, `${CLIENT_CHECK_TIMEOUT_MS} >= ${serverWorstCase}`);
-      for (const page of ["src/app/c/r/[readingId]/page.tsx", "src/app/learn/r/[readingId]/page.tsx"]) {
+      for (const page of ["src/app/c/r/[readingId]/questions/page.tsx", "src/app/learn/r/[readingId]/questions/page.tsx"]) {
         const match = readFileSync(page, "utf8").match(/^export const maxDuration = (\d+);$/m);
         assert.ok(match, `${page} sets maxDuration`);
         assert.ok(CLIENT_CHECK_TIMEOUT_MS + 30_000 <= Number(match[1]) * 1000, `${page}: well under maxDuration`);
@@ -570,5 +570,43 @@ describe("the answer form's view", () => {
     assert.equal(view.result.message, CHECK_TIMED_OUT_MESSAGE);
     view = startedCheck(view);
     assert.deepEqual(view.result, {});
+  });
+});
+
+// The answer check's double-submit guard, end to end on the client side:
+// the ref-held run refuses every extra click while a check runs, the
+// button is disabled with a "Checking your answers…" label, and the boxes
+// are read-only. The server adds its own (the effort check claim: a second
+// submit while one runs is "busy", see submit-answers-core.ts).
+describe("double submit", () => {
+  it("a burst of clicks sends one check, and the next submit works once it lands", async () => {
+    const run: CheckRun = { seq: 0, pending: false };
+    const request = deferred();
+    let calls = 0;
+    const check = () => {
+      calls += 1;
+      return request.promise;
+    };
+    const on = { start: () => {}, result: () => {}, error: () => {} };
+    const first = submitCheck(run, check, on);
+    await Promise.all(Array.from({ length: 5 }, () => submitCheck(run, check, on)));
+    assert.equal(calls, 1);
+    request.resolve({});
+    await first;
+    assert.equal(run.pending, false);
+    await submitCheck(run, async () => {
+      calls += 1;
+      return {};
+    }, on);
+    assert.equal(calls, 2);
+  });
+
+  it("the form disables the button, shows Checking your answers…, and guards on the ref", () => {
+    const form = readFileSync("src/components/answer-form.tsx", "utf8");
+    assert.match(form, /if \(run\.current\.pending\) return;/);
+    assert.match(form, /disabled=\{pending\}/);
+    assert.match(form, /\{pending \? "Checking your answers…" : "Check my answers"\}/);
+    assert.match(form, /readOnly=\{pending\}/);
+    assert.match(form, /aria-busy=\{pending\}/);
   });
 });

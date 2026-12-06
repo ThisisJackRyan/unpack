@@ -52,7 +52,12 @@ export type SelfCreateDeps = {
   logStripFallback: (fields: StripFallbackLog) => void;
 };
 
-export type SelfCreateResult = { state: ReadingFormState } | { redirect: CreateRedirect };
+// created: set only when this create inserted the reading (status
+// "created"), never for a retry that landed on an existing one, so only a
+// fresh create starts its questions (startSelfQuestionsAfterCreate).
+export type SelfCreateResult =
+  | { state: ReadingFormState }
+  | { redirect: CreateRedirect; created?: { accountId: string; readingId: string } };
 
 // At the allowance, /learn/new itself shows the calm limit note, so the
 // form goes back there (a replace, as every redirect here).
@@ -113,6 +118,8 @@ export async function createSelfReadingWith(
     // The index's backstop: a create with the same token committed first.
     // Its reading is this create's reading.
     if (createToken && isCreateTokenConflict(error, SELF_READINGS_CREATE_TOKEN_INDEX)) {
+      // A failed lookup here is swallowed: it falls through to the normal
+      // save-failed state below, as any failed create does.
       const existing = await deps.findByCreateToken(account.id, createToken).catch(() => undefined);
       if (existing) {
         noteStripFallback();
@@ -124,5 +131,8 @@ export async function createSelfReadingWith(
     return { state: readingSaveFailedState(values) };
   }
   noteStripFallback(outcome.status === "created" ? outcome.id : undefined);
+  if (outcome.status === "created") {
+    return { redirect: createOutcomeRedirect(outcome), created: { accountId: account.id, readingId: outcome.id } };
+  }
   return { redirect: createOutcomeRedirect(outcome) };
 }

@@ -1,6 +1,6 @@
 {
   "id": "b26908a5-277d-45f3-a6a9-d1200defd012",
-  "prevId": "09ba7d48-ad0e-41ae-9fea-12d3d4b1c6fd",
+  "prevId": "0ccc2099-4e97-428f-8a8f-2781ecd11a7b",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -1282,6 +1282,24 @@
           "primaryKey": false,
           "notNull": true,
           "default": "'draft'"
+        },
+        "questions_claim_token": {
+          "name": "questions_claim_token",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "questions_claimed_at": {
+          "name": "questions_claimed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "questions_error": {
+          "name": "questions_error",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         },
         "create_token": {
           "name": "create_token",

@@ -2,6 +2,13 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { guardCreate, readingSaveFailedState } from "./create-guard";
 import {
+  startSelfQuestionsAfterCreate,
+  startTeacherSetAfterCreate,
+  type SelfQuestionsStartDeps,
+  type TeacherSetInput,
+  type TeacherSetStartDeps,
+} from "./create-then-generate";
+import {
   CREATE_TOKEN_FIELD,
   createTokenHolder,
   isCreateTokenConflict,
@@ -108,16 +115,18 @@ function runSelf(input: ReadingFormInput, deps: SelfCreateDeps): Promise<SelfCre
 }
 
 const opened = (id: string): SelfCreateResult => ({ redirect: { path: `/learn/r/${id}`, type: "replace" } });
+// The redirect alone, without the created marker (checked on its own).
+const view = (result: SelfCreateResult): SelfCreateResult => ("redirect" in result ? { redirect: result.redirect } : result);
 
 describe("self-learner create with a create token", () => {
   it("a retry with the same token opens the same reading and uses no second slot", async () => {
     const { db, deps } = selfDb();
     const first = await runSelf(selfInput({ createToken: TOKEN }), deps("a"));
-    assert.deepEqual(first, opened("reading-1"));
+    assert.deepEqual(first, { ...opened("reading-1"), created: { accountId: "a", readingId: "reading-1" } });
     assert.equal(db.used("a"), 1);
     // The reply was lost; the form sends again with the same token.
     const retry = await runSelf(selfInput({ createToken: TOKEN }), deps("a"));
-    assert.deepEqual(retry, opened("reading-1"));
+    assert.deepEqual(retry, opened("reading-1"), "opened, not marked created");
     assert.equal(db.rows.length, 1, "no second reading");
     assert.equal(db.used("a"), 1, "no second slot");
     assert.equal(db.transactions, 1, "the retry found it before the create transaction");
@@ -126,17 +135,17 @@ describe("self-learner create with a create token", () => {
   it("a retry by link fetches nothing again", async () => {
     const { db, deps } = selfDb();
     const link = selfInput({ source: "link", url: "https://example.com/bees", bodyText: "", createToken: TOKEN });
-    assert.deepEqual(await runSelf(link, deps("a")), opened("reading-1"));
-    assert.deepEqual(await runSelf(link, deps("a")), opened("reading-1"));
+    assert.deepEqual(view(await runSelf(link, deps("a"))), opened("reading-1"));
+    assert.deepEqual(view(await runSelf(link, deps("a"))), opened("reading-1"));
     assert.equal(db.linkFetches, 1, "one fetch, for the first try only");
   });
 
   it("a retry whose first try took the last slot opens its reading, not the limit note", async () => {
     const { db, deps } = selfDb();
     for (let i = 0; i < ALLOWANCE.readings - 1; i++) await runSelf(selfInput(), deps("a"));
-    assert.deepEqual(await runSelf(selfInput({ createToken: TOKEN }), deps("a")), opened(`reading-${ALLOWANCE.readings}`));
+    assert.deepEqual(view(await runSelf(selfInput({ createToken: TOKEN }), deps("a"))), opened(`reading-${ALLOWANCE.readings}`));
     assert.equal(db.used("a"), ALLOWANCE.readings);
-    assert.deepEqual(await runSelf(selfInput({ createToken: TOKEN }), deps("a")), opened(`reading-${ALLOWANCE.readings}`));
+    assert.deepEqual(view(await runSelf(selfInput({ createToken: TOKEN }), deps("a"))), opened(`reading-${ALLOWANCE.readings}`));
     // A new token at the limit is the limit, as before.
     assert.deepEqual(await runSelf(selfInput({ createToken: OTHER_TOKEN }), deps("a")), { redirect: { path: "/learn/new", type: "replace" } });
     assert.equal(db.rows.length, ALLOWANCE.readings);
@@ -145,7 +154,8 @@ describe("self-learner create with a create token", () => {
   it("concurrent creates with the same token make exactly one reading and use one slot", async () => {
     const { db, deps } = selfDb();
     const results = await Promise.all(Array.from({ length: 8 }, () => runSelf(selfInput({ createToken: TOKEN }), deps("a"))));
-    for (const result of results) assert.deepEqual(result, opened("reading-1"));
+    for (const result of results) assert.deepEqual(view(result), opened("reading-1"));
+    assert.equal(results.filter((r) => "created" in r && r.created).length, 1, "only the one that inserted is marked created");
     assert.equal(db.rows.length, 1);
     assert.equal(db.used("a"), 1);
     // They all passed the early lookup together; the transaction's check
@@ -176,8 +186,8 @@ describe("self-learner create with a create token", () => {
 
   it("the token is per account: the same token on two accounts makes two readings", async () => {
     const { db, deps } = selfDb();
-    assert.deepEqual(await runSelf(selfInput({ createToken: TOKEN }), deps("a")), opened("reading-1"));
-    assert.deepEqual(await runSelf(selfInput({ createToken: TOKEN }), deps("b")), opened("reading-2"));
+    assert.deepEqual(view(await runSelf(selfInput({ createToken: TOKEN }), deps("a"))), opened("reading-1"));
+    assert.deepEqual(view(await runSelf(selfInput({ createToken: TOKEN }), deps("b"))), opened("reading-2"));
     assert.equal(db.used("a"), 1);
     assert.equal(db.used("b"), 1);
   });
@@ -185,8 +195,8 @@ describe("self-learner create with a create token", () => {
   it("a malformed token is treated as missing: the create works, without idempotency", async () => {
     for (const bad of ["not-a-uuid", "", "   ", `${TOKEN}x`, "0f5e7c1a11114222833394445555666", 42, ["x"]]) {
       const { db, deps } = selfDb();
-      assert.deepEqual(await runSelf(selfInput({ createToken: bad }), deps("a")), opened("reading-1"));
-      assert.deepEqual(await runSelf(selfInput({ createToken: bad }), deps("a")), opened("reading-2"));
+      assert.deepEqual(view(await runSelf(selfInput({ createToken: bad }), deps("a"))), opened("reading-1"));
+      assert.deepEqual(view(await runSelf(selfInput({ createToken: bad }), deps("a"))), opened("reading-2"));
       assert.equal(db.lookups, 0);
       assert.deepEqual(db.rows.map((r) => r.draft.createToken), [null, null], "never stored");
     }
@@ -195,7 +205,7 @@ describe("self-learner create with a create token", () => {
   it("an uppercase token is the same token", async () => {
     const { db, deps } = selfDb();
     await runSelf(selfInput({ createToken: TOKEN.toUpperCase() }), deps("a"));
-    assert.deepEqual(await runSelf(selfInput({ createToken: TOKEN }), deps("a")), opened("reading-1"));
+    assert.deepEqual(view(await runSelf(selfInput({ createToken: TOKEN }), deps("a"))), opened("reading-1"));
     assert.equal(db.rows[0].draft.createToken, TOKEN);
   });
 
@@ -203,7 +213,7 @@ describe("self-learner create with a create token", () => {
     const { db, deps } = selfDb();
     await runSelf(selfInput({ createToken: TOKEN }), deps("a"));
     const edited = selfInput({ createToken: TOKEN, title: "Wasps", bodyText: "Wasps build paper nests from chewed wood fibers. ".repeat(6) });
-    assert.deepEqual(await runSelf(edited, deps("a")), opened("reading-1"));
+    assert.deepEqual(view(await runSelf(edited, deps("a"))), opened("reading-1"));
     assert.equal(db.rows.length, 1);
     assert.equal(db.rows[0].draft.title, "Bees");
   });
@@ -218,7 +228,7 @@ describe("self-learner create with a create token", () => {
     d.createSelfReading = async () => Promise.reject(uniqueViolation(SELF_READINGS_CREATE_TOKEN_INDEX));
     const logs: string[] = [];
     d.log = (message) => logs.push(message);
-    assert.deepEqual(await runSelf(selfInput({ createToken: TOKEN }), d), opened("reading-won"));
+    assert.deepEqual(view(await runSelf(selfInput({ createToken: TOKEN }), d)), opened("reading-won"));
     assert.deepEqual(logs, [], "not a failure");
     assert.equal(db.used("a"), 0);
   });
@@ -299,6 +309,7 @@ describe("teacher create with a create token", () => {
       readingId: "reading-1",
       questionMode: "shared",
       existing: false,
+      draft: db.rows[0].draft,
     });
     assert.deepEqual(await runTeacher("class-1", teacherInput({ createToken: TOKEN }), deps), {
       readingId: "reading-1",
@@ -374,6 +385,152 @@ describe("teacher create with a create token", () => {
       questionMode: "per_student",
       existing: true,
     });
+  });
+});
+
+// A create, then what its action starts after it (create-then-generate.ts),
+// with every claim and after() schedule counted: only a create that
+// inserted the reading starts a background question write; a token retry
+// (the early lookup, the in-transaction check, or the index backstop)
+// starts none.
+function backgroundSpy() {
+  const spy = {
+    claims: 0,
+    scheduled: [] as (() => Promise<unknown>)[],
+    writes: [] as TeacherSetInput[],
+    ensured: [] as string[],
+  };
+  const teacher: TeacherSetStartDeps = {
+    isConfigured: () => true,
+    claim: async () => {
+      spy.claims += 1;
+      return { status: "claimed", token: `claim-${spy.claims}` };
+    },
+    write: async (_ref, _token, input) => void spy.writes.push(input),
+    schedule: (task) => void spy.scheduled.push(task),
+    logClaimFailed: () => {},
+  };
+  const self: SelfQuestionsStartDeps = {
+    ensureQuestions: async (_accountId, readingId) => void spy.ensured.push(readingId),
+    schedule: (task) => void spy.scheduled.push(task),
+    logFailed: () => {},
+  };
+  return { spy, teacher, self };
+}
+
+const OWNER = { teacherId: "teacher-1", classGrade: "5" as const };
+
+// The teacher action's steps after the create: Create & generate.
+async function teacherCreateAndGenerate(
+  classId: string,
+  input: ReadingFormInput,
+  deps: TeacherCreateDeps,
+  background: TeacherSetStartDeps,
+): Promise<{ result: TeacherCreateResult; flag: boolean | null }> {
+  const result = await runTeacher(classId, input, deps);
+  if ("state" in result) return { result, flag: null };
+  return { result, flag: await startTeacherSetAfterCreate(classId, result, true, OWNER, background) };
+}
+
+// The self-learner action's steps after the create.
+async function selfCreateAndStart(input: ReadingFormInput, deps: SelfCreateDeps, background: SelfQuestionsStartDeps) {
+  const result = await runSelf(input, deps);
+  if ("redirect" in result) startSelfQuestionsAfterCreate(result.created, background);
+  return result;
+}
+
+describe("a token retry starts no second background question write", () => {
+  it("teacher Create & generate: the fresh create schedules exactly one; a retry (early lookup) schedules zero", async () => {
+    const { db, deps } = teacherDb();
+    const { spy, teacher } = backgroundSpy();
+    const first = await teacherCreateAndGenerate("class-1", teacherInput({ createToken: TOKEN }), deps, teacher);
+    assert.equal(first.flag, false, "written in the background, so no ?generate=1");
+    assert.equal(spy.claims, 1);
+    assert.equal(spy.scheduled.length, 1);
+    const retry = await teacherCreateAndGenerate("class-1", teacherInput({ createToken: TOKEN }), deps, teacher);
+    assert.ok("readingId" in retry.result && retry.result.existing && retry.result.readingId === "reading-1");
+    assert.equal(retry.flag, false, "no ?generate=1 either: the page shows the first write as it is");
+    assert.equal(spy.claims, 1, "no claim attempt from the retry");
+    assert.equal(spy.scheduled.length, 1, "no second after()");
+    assert.equal(db.rows.length, 1);
+  });
+
+  it("teacher Create & generate: concurrent creates with one token (the in-transaction check) schedule exactly one", async () => {
+    const { db, deps } = teacherDb();
+    const { spy, teacher } = backgroundSpy();
+    const runs = await Promise.all(
+      Array.from({ length: 6 }, () => teacherCreateAndGenerate("class-1", teacherInput({ createToken: TOKEN }), deps, teacher)),
+    );
+    assert.equal(db.lookups, 6, "they all passed the early lookup");
+    assert.equal(runs.filter((r) => "readingId" in r.result && r.result.existing).length, 5);
+    assert.equal(spy.claims, 1);
+    assert.equal(spy.scheduled.length, 1);
+  });
+
+  it("teacher Create & generate: the index backstop schedules zero", async () => {
+    const { deps } = teacherDb();
+    const { spy, teacher } = backgroundSpy();
+    let looked = 0;
+    deps.findByCreateToken = async () => (looked++ === 0 ? undefined : "reading-won");
+    deps.insertReading = async () => Promise.reject(uniqueViolation(READINGS_CREATE_TOKEN_INDEX));
+    const run = await teacherCreateAndGenerate("class-1", teacherInput({ createToken: TOKEN }), deps, teacher);
+    assert.ok("readingId" in run.result && run.result.existing && run.result.readingId === "reading-won");
+    assert.equal(run.flag, false);
+    assert.equal(spy.claims, 0);
+    assert.equal(spy.scheduled.length, 0);
+  });
+
+  it("teacher: existing reading plus Create & generate (edited fields) starts no second write; the one write uses the saved text", async () => {
+    const { db, deps } = teacherDb();
+    const { spy, teacher } = backgroundSpy();
+    // First try: Save only (no background write), reply lost.
+    const saved = await runTeacher("class-1", teacherInput({ createToken: TOKEN }), deps);
+    assert.ok("readingId" in saved && !saved.existing);
+    const first = await teacherCreateAndGenerate("class-2", teacherInput({ createToken: OTHER_TOKEN }), deps, teacher);
+    assert.equal(spy.scheduled.length, 1);
+    // Retry of the class-1 create, now edited and with Create & generate.
+    const edited = teacherInput({ createToken: TOKEN, title: "Wasps", bodyText: "Wasps build paper nests from chewed wood fibers. ".repeat(6) });
+    const retry = await teacherCreateAndGenerate("class-1", edited, deps, teacher);
+    assert.ok("readingId" in retry.result && retry.result.existing && retry.result.readingId === saved.readingId);
+    assert.equal(retry.flag, false);
+    assert.equal(spy.claims, 1, "only the class-2 create's claim");
+    assert.equal(spy.scheduled.length, 1, "no second background write");
+    assert.equal(db.rows.find((r) => r.id === saved.readingId)?.draft.title, "Bees", "the first reading, unchanged");
+    // The one scheduled write is the class-2 reading's saved text.
+    await spy.scheduled[0]();
+    assert.ok("readingId" in first.result);
+    assert.deepEqual(spy.writes, [{ bodyText: db.rows.find((r) => r.classId === "class-2")!.draft.bodyText, gradeLevel: "5", questionCount: 3 }]);
+  });
+
+  it("self-learner: the fresh create schedules exactly one; a retry (early lookup) schedules zero", async () => {
+    const { deps } = selfDb();
+    const { spy, self } = backgroundSpy();
+    await selfCreateAndStart(selfInput({ createToken: TOKEN }), deps("a"), self);
+    assert.equal(spy.scheduled.length, 1);
+    const retry = await selfCreateAndStart(selfInput({ createToken: TOKEN }), deps("a"), self);
+    assert.deepEqual(retry, opened("reading-1"));
+    assert.equal(spy.scheduled.length, 1, "no second after()");
+    await spy.scheduled[0]();
+    assert.deepEqual(spy.ensured, ["reading-1"]);
+  });
+
+  it("self-learner: concurrent creates with one token (the in-transaction check) schedule exactly one", async () => {
+    const { db, deps } = selfDb();
+    const { spy, self } = backgroundSpy();
+    await Promise.all(Array.from({ length: 6 }, () => selfCreateAndStart(selfInput({ createToken: TOKEN }), deps("a"), self)));
+    assert.equal(db.transactions, 6, "they all reached the create transaction");
+    assert.equal(spy.scheduled.length, 1);
+  });
+
+  it("self-learner: the index backstop schedules zero", async () => {
+    const { deps } = selfDb();
+    const { spy, self } = backgroundSpy();
+    const d = deps("a");
+    let looked = 0;
+    d.findByCreateToken = async () => (looked++ === 0 ? undefined : "reading-won");
+    d.createSelfReading = async () => Promise.reject(uniqueViolation(SELF_READINGS_CREATE_TOKEN_INDEX));
+    assert.deepEqual(await selfCreateAndStart(selfInput({ createToken: TOKEN }), d, self), opened("reading-won"));
+    assert.equal(spy.scheduled.length, 0);
   });
 });
 

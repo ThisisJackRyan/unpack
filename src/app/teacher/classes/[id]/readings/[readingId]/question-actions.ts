@@ -33,9 +33,12 @@ import {
   deleteSharedQuestion,
   listSharedQuestions,
   publishReading,
+  saveClaimedQuestionSet,
   saveQuestionSet,
   updateSharedQuestion,
 } from "@/lib/shared-questions-db";
+import { SHARED_WRITING_MESSAGE } from "@/lib/shared-generation";
+import { claimSharedGeneration, releaseSharedClaim } from "@/lib/shared-generation-db";
 import { getOrCreateTeacher } from "@/lib/teacher";
 import { questionsGenerateReporter } from "@/lib/timing-log";
 import {
@@ -158,20 +161,52 @@ async function runQuestionAction(
   // cost nothing.
   if (!isQuestionWritingConfigured()) return fail(QUESTION_ERROR_MESSAGES.not_configured);
 
-  // Counted before the call, whatever its outcome. Fails closed.
-  let allowed: boolean;
-  try {
-    allowed = await recordQuestionGeneration(teacher.id);
-  } catch (error) {
-    logDbError("questionAction: recordQuestionGeneration failed", safeErrorFields(error), readingId);
-    return fail(QUESTION_ERROR_MESSAGES.failed);
-  }
-  if (!allowed) {
+  // A whole set (Generate, Regenerate all) takes the reading's claim (see
+  // shared-generation.ts), so it never runs at the same time as another
+  // set write: the background one "Create & generate" started, or another
+  // tab. The claim also counts the write against the question limit. A
+  // single question or a sample only counts.
+  const writesSet = intent === "generate" || intent === "regenerate_all";
+  let claimToken: string | null = null;
+  const limited = async (): Promise<QuestionActionState> => {
     // A limit, not an error: an amber note with when the next one frees
     // up (a relative time if that can't be read).
     const retryAt = await questionGenerationRetryAt(teacher.id).catch(() => null);
     return { intent, questionId, limit: withRetryAt(QUESTION_GENERATION_LIMITED_MESSAGE, retryAt, await requestRetryClock()) };
+  };
+  if (writesSet) {
+    let start: Awaited<ReturnType<typeof claimSharedGeneration>>;
+    try {
+      start = await claimSharedGeneration(ref, intent === "generate");
+    } catch (error) {
+      logDbError("questionAction: claimSharedGeneration failed", safeErrorFields(error), readingId);
+      return fail(QUESTION_ERROR_MESSAGES.failed);
+    }
+    if (start.status === "busy") return fail(SHARED_WRITING_MESSAGE);
+    if (start.status === "has_set") return fail(QUESTIONS_EXIST_MESSAGE);
+    if (start.status === "refused") return refused();
+    if (start.status === "rate_limited") return limited();
+    claimToken = start.token;
+  } else {
+    // Counted before the call, whatever its outcome. Fails closed.
+    let allowed: boolean;
+    try {
+      allowed = await recordQuestionGeneration(teacher.id);
+    } catch (error) {
+      logDbError("questionAction: recordQuestionGeneration failed", safeErrorFields(error), readingId);
+      return fail(QUESTION_ERROR_MESSAGES.failed);
+    }
+    if (!allowed) return limited();
   }
+  // Releases the claim (if this write holds one), best effort: a claim
+  // left behind goes stale after CLAIM_STALE_SECONDS. A failure is shown
+  // on the panel already, so it isn't stored.
+  const release = async () => {
+    if (!claimToken) return;
+    await releaseSharedClaim(ref, claimToken, null).catch((error) =>
+      logDbError("questionAction: releaseSharedClaim failed", safeErrorFields(error), readingId),
+    );
+  };
 
   const gradeLevel = effectiveGradeLevel(reading.gradeLevel, found.class.gradeLevel);
   const input = {
@@ -204,6 +239,7 @@ async function runQuestionAction(
       intent,
       readingId,
     });
+    await release();
     return fail(QUESTION_ERROR_MESSAGES[questionErrorKind(error)]);
   }
 
@@ -218,6 +254,17 @@ async function runQuestionAction(
     questionCount: reading.questionCount,
   };
   const mode = intent === "generate" ? "generate" : "replace";
-  if (!(await saveQuestionSet(ref, fingerprint, written, mode))) return refused();
+  let saved: boolean;
+  try {
+    // A set write saves only while it still holds the claim: if it went
+    // stale and another write took it over, this one changes nothing (the
+    // old set stays, for Regenerate all) and says the reading changed.
+    saved = claimToken
+      ? await saveClaimedQuestionSet(ref, fingerprint, written, mode, claimToken)
+      : await saveQuestionSet(ref, fingerprint, written, mode);
+  } finally {
+    await release();
+  }
+  if (!saved) return refused();
   return done("Questions written.");
 }
