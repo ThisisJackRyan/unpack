@@ -4,8 +4,8 @@ import { ReadingForm } from "@/components/reading-form";
 import { backLink, card } from "@/components/ui";
 import { requireSelfLearner } from "@/lib/account";
 import { requestTimeZone } from "@/lib/request-time-zone";
-import { currentAllowance, getAllowance } from "@/lib/self-readings";
-import { QUESTION_COUNT_DEFAULT } from "@/lib/validate-reading";
+import { newSoloReadingValues } from "@/lib/self-reading-form";
+import { currentAllowance, getAllowance, getLastGradeLevel } from "@/lib/self-readings";
 import { AllowanceLeft, AllowanceLimit } from "../allowance";
 import { createSelfReadingAction } from "./actions";
 
@@ -25,7 +25,9 @@ export const maxDuration = 180;
 
 export default async function NewSelfReadingPage() {
   const account = await requireSelfLearner();
-  const state = await getAllowance(account.id);
+  // The level from their last reading, preselected (they can change it);
+  // none before their first, so the field stays a required choice.
+  const [state, lastLevel] = await Promise.all([getAllowance(account.id), getLastGradeLevel(account.id)]);
   const { timeZone, fallback } = await requestTimeZone();
 
   return (
@@ -45,15 +47,8 @@ export default async function NewSelfReadingPage() {
             mode="solo"
             action={createSelfReadingAction}
             cancelHref="/learn"
-            initialValues={{
-              source: "link",
-              url: "",
-              title: "",
-              bodyText: "",
-              gradeLevel: "",
-              questionCount: String(QUESTION_COUNT_DEFAULT),
-              questionMode: "shared",
-            }}
+            initialValues={newSoloReadingValues(lastLevel)}
+            levelRemembered={lastLevel !== ""}
           />
         </div>
       )}

@@ -28,11 +28,12 @@ import { questionsStatusAction, sendChallengeAction, submitAnswersAction } from 
 import { ClearAnswerDrafts } from "@/components/answer-form";
 import { ClassAnswerForm } from "@/components/reading-answer-form";
 import { AnswerReview } from "@/components/answer-parts";
-import { Banner } from "@/components/banner";
+import { Banner, BANNER_TITLE } from "@/components/banner";
 import { PassCelebration } from "@/components/celebration";
 import { ChallengeForm } from "../challenge-form";
 import { RetryButton } from "@/components/refresh";
 import { MetaLine } from "@/components/meta-line";
+import { WIDE_PAGE_ATTR } from "@/components/wide-page";
 import { StudentReadingStatusBadge } from "@/components/student-reading-status-badge";
 
 // Page 2 of a class reading: the questions, answers and results. It
@@ -87,7 +88,7 @@ export default async function StudentQuestionsPage({ params }: Props) {
   await logReady();
 
   return (
-    <div className="flex flex-col gap-8">
+    <div {...WIDE_PAGE_ATTR} className="flex flex-col gap-8">
       <Link href={readingPath("class", reading.id)} className={`${backLink} self-start text-lg`}>
         <span aria-hidden="true">←</span> {REREAD_LABEL}
       </Link>
@@ -122,7 +123,7 @@ export default async function StudentQuestionsPage({ params }: Props) {
                 teacher. */}
             {stageStatus(stage) === "waiting" ? (
               <div className="flex flex-col gap-1">
-                <p className="text-2xl font-bold text-ink-950">{SEND_NOTE_LEAD}</p>
+                <p className={`${BANNER_TITLE} text-ink-950`}>{SEND_NOTE_LEAD}</p>
                 <p className="text-lg text-ink-700">{TEACHER_CAN_GIVE_TRY}</p>
               </div>
             ) : (

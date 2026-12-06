@@ -442,7 +442,7 @@ describe("stageStatus", () => {
     const page = readFileSync(new URL("../app/c/r/[readingId]/questions/page.tsx", import.meta.url), "utf8");
     assert.match(
       page,
-      /\{stageStatus\(stage\) === "waiting" \? \(\s*<div className="flex flex-col gap-1">\s*<p className="text-2xl font-bold text-ink-950">\{SEND_NOTE_LEAD\}<\/p>\s*<p className="text-lg text-ink-700">\{TEACHER_CAN_GIVE_TRY\}<\/p>\s*<\/div>\s*\) : \(\s*stageWaitsForTeacher\(stage\) && \(\s*<div className="self-start">\s*<StudentReadingStatusBadge audience="student" status=\{stageStatus\(stage\)\} \/>/,
+      /\{stageStatus\(stage\) === "waiting" \? \(\s*<div className="flex flex-col gap-1">\s*<p className=\{`\$\{BANNER_TITLE\} text-ink-950`\}>\{SEND_NOTE_LEAD\}<\/p>\s*<p className="text-lg text-ink-700">\{TEACHER_CAN_GIVE_TRY\}<\/p>\s*<\/div>\s*\) : \(\s*stageWaitsForTeacher\(stage\) && \(\s*<div className="self-start">\s*<StudentReadingStatusBadge audience="student" status=\{stageStatus\(stage\)\} \/>/,
     );
     // The lead comes before the stage (its banner and the note box).
     assert.ok(page.indexOf("{SEND_NOTE_LEAD}") < page.indexOf("<QuestionsStage readingId"));

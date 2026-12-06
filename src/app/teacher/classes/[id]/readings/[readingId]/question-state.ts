@@ -4,6 +4,7 @@ import { QUESTION_MAX_LENGTH } from "@/lib/ai/prompts";
 import type { RejectionKind } from "@/components/action-fallback";
 import { APP_UPDATED_MESSAGE } from "@/components/answer-form-state";
 import { SUBMIT_FAILED_MESSAGE } from "@/lib/answer-check-guard";
+import { PUBLISH_NEEDS_QUESTIONS_MESSAGE, PUBLISH_WHILE_WRITING_MESSAGE } from "@/lib/shared-questions";
 
 export { QUESTION_MAX_LENGTH };
 
@@ -72,4 +73,29 @@ export function questionPanelFallback(kind: RejectionKind, formData: FormData): 
     questionId: String(formData.get("questionId") ?? "") || undefined,
     error: kind === "app_updated" ? APP_UPDATED_MESSAGE : SUBMIT_FAILED_MESSAGE,
   };
+}
+
+export const PUBLISH_READY_HINT = "Publishing shows it to the class and locks the questions.";
+
+// The panel's Publish button and the hint under it. A shared reading
+// publishes only with its whole set and while no questions are being
+// written (`writing`: a Generate, Regenerate all or single question
+// running in this panel, or a write holding the reading's claim in the
+// background); the hint says which. The server (checkPublish and
+// publishStatements) refuses a missing or partial set and any write that
+// holds the claim: Generate, Regenerate all, and the background write. A
+// single question's Regenerate takes no claim, so only this panel's UI
+// holds Publish back for it; a single Regenerate in another tab isn't
+// covered, which is harmless, since its save is refused once the reading
+// is published (updateSharedQuestion only writes to a draft).
+export function publishGate(input: {
+  mode: "shared" | "per_student";
+  questionCount: number;
+  questions: number;
+  writing: boolean;
+}): { canPublish: boolean; hint: string } {
+  if (input.mode === "per_student") return { canPublish: true, hint: PUBLISH_READY_HINT };
+  if (input.writing) return { canPublish: false, hint: PUBLISH_WHILE_WRITING_MESSAGE };
+  if (input.questions !== input.questionCount) return { canPublish: false, hint: PUBLISH_NEEDS_QUESTIONS_MESSAGE };
+  return { canPublish: true, hint: PUBLISH_READY_HINT };
 }

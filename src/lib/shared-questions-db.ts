@@ -4,6 +4,7 @@ import { and, asc, eq, isNull } from "drizzle-orm";
 import { db, schema } from "@/db";
 import type { StatementExecutor } from "./link-rate-limit";
 import { neonExecutor } from "./neon-executor";
+import { CLAIM_STALE_SECONDS } from "./student-questions-core";
 import {
   deleteQuestionStatements,
   insertedCount,
@@ -90,6 +91,6 @@ export async function publishReading(
   ref: ReadingRef,
   execute: StatementExecutor = neonExecutor,
 ): Promise<boolean> {
-  const results = await execute(publishStatements(ref));
+  const results = await execute(publishStatements(ref, CLAIM_STALE_SECONDS));
   return insertedCount(results) === 1;
 }

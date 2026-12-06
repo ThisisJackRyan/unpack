@@ -141,6 +141,6 @@ describe("the create and publish actions", () => {
     assert.match(questions, /withDeadline\(getReadingForTeacher\(classId, readingId, teacher\.id\), preWrite\)/);
     assert.match(questions, /withDeadline\(listSharedQuestions\(reading\.id\), preWrite\)/);
     // The publish write itself is not bounded.
-    assert.match(questions, /if \(!\(await publishReading\(ref\)\)\) return refused\(\);/);
+    assert.match(questions, /if \(!\(await publishReading\(ref\)\)\) \{/);
   });
 });

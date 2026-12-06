@@ -194,9 +194,17 @@ where q.id = n.id`,
   ];
 }
 
-// Publishes the draft. Shared mode needs exactly question_count questions;
-// per-student mode needs none stored. Applied when it returns a row.
-export function publishStatements(ref: ReadingRef): Statement[] {
+// Publishes a draft. Applied when statement 2 returns a row. Per-student
+// mode needs no stored questions. Shared mode needs exactly question_count
+// questions and no live set write: while a write holds the reading's claim
+// (questions_claim_token, see shared-generation.ts) the set is about to be
+// written or replaced, so publishing would lock the wrong questions (or
+// none). A claim older than claimStaleSeconds ($4, CLAIM_STALE_SECONDS) is a
+// stopped write's and doesn't block, and neither is a token with no
+// questions_claimed_at (coalesced to -infinity), as sharedGenerationState
+// reads it. The claim check runs after lockDraftStatement, in the same
+// transaction a claim takes, so the two can't interleave.
+export function publishStatements(ref: ReadingRef, claimStaleSeconds: number): Statement[] {
   return [
     lockDraftStatement(ref),
     {
@@ -206,12 +214,18 @@ where c.id = r.class_id and ${OWNED} and r.status = 'draft'
   and (
     r.question_mode = 'per_student'
     or (
-      select count(*) from questions q
-      where q.reading_id = r.id and q.student_id is null
-    ) = r.question_count
+      (
+        select count(*) from questions q
+        where q.reading_id = r.id and q.student_id is null
+      ) = r.question_count
+      and (
+        r.questions_claim_token is null
+        or coalesce(r.questions_claimed_at, '-infinity'::timestamptz) < now() - make_interval(secs => $4::int)
+      )
+    )
   )
 returning r.id`,
-      params: refParams(ref),
+      params: [...refParams(ref), claimStaleSeconds],
     },
   ];
 }
@@ -457,15 +471,20 @@ export type PublishCheck = { ok: true } | { ok: false; error: string };
 
 export const PUBLISH_NEEDS_QUESTIONS_MESSAGE =
   "Write the questions before you publish.";
+export const PUBLISH_WHILE_WRITING_MESSAGE =
+  "Your questions are still being written. You can publish once they are ready.";
 
 // Why a publish would be refused, for the message. The publish statement
-// is still the authority.
+// is still the authority. `writing`: a set write holds the reading's live
+// claim (sharedGenerationState).
 export function checkPublish(
   mode: QuestionMode,
   questionCount: number,
   sharedQuestions: number,
+  writing = false,
 ): PublishCheck {
   if (mode === "per_student") return { ok: true };
+  if (writing) return { ok: false, error: PUBLISH_WHILE_WRITING_MESSAGE };
   if (sharedQuestions === 0) {
     return { ok: false, error: PUBLISH_NEEDS_QUESTIONS_MESSAGE };
   }
