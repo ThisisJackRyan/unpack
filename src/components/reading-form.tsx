@@ -14,6 +14,7 @@ import { LimitNotice } from "@/components/limit-notice";
 import { MaxLengthNote } from "@/components/max-length-note";
 import { TrimmedNote } from "@/components/trimmed-note";
 import { withRejectionFallback } from "@/components/action-fallback";
+import { createTokenHolder, withCreateToken } from "@/lib/create-token";
 import { noReplyParts, readingFormFallback, readingsListHref } from "@/components/reading-form-fallback";
 import { field, optionCard, optionRadio, primaryButton, quietButton, secondaryButton, textLink } from "@/components/ui";
 import {
@@ -101,10 +102,15 @@ export function ReadingForm({
   // deploy) is a message in this form with every value kept, never the
   // page's error boundary (see reading-form-fallback.ts, which also says
   // why there is no client time limit here).
-  const guarded = useMemo(
-    () => withRejectionFallback(action, (kind, formData) => readingFormFallback(mode, kind, formData), unstable_rethrow),
-    [action, mode],
-  );
+  // A create sends this form's create token (create-token.ts), the same
+  // for every retry from this form, so a retry after a lost reply opens
+  // the reading already saved instead of making a second one.
+  const [tokenHolder] = useState(createTokenHolder);
+  const guarded = useMemo(() => {
+    const creates = mode === "create" || mode === "solo";
+    const send = creates ? withCreateToken(action, tokenHolder) : action;
+    return withRejectionFallback(send, (kind, formData) => readingFormFallback(mode, kind, formData), unstable_rethrow);
+  }, [action, mode, tokenHolder]);
   const [state, formAction, pending] = useActionState(guarded, {
     values: initialValues,
   });

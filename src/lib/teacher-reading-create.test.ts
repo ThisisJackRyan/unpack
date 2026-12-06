@@ -47,6 +47,8 @@ function fakeDb() {
   const deps: TeacherCreateDeps = {
     requireTeacher: async () => ({ id: "teacher-1" }),
     ownsClass: async () => true,
+    // No create token in these tests (create-token.test.ts has them).
+    findByCreateToken: async () => assert.fail("no create token sent"),
     recordLinkFetch: async () => {
       db.linkFetches += 1;
       return true;
@@ -56,7 +58,7 @@ function fakeDb() {
     insertReading: async (_classId, _teacherId, draft) => {
       if (db.failInsert) throw new Error("fetch failed");
       db.readings.push(draft);
-      return { id: `reading-${db.readings.length}` };
+      return { id: `reading-${db.readings.length}`, existing: false };
     },
     log: () => {},
     logStripFallback: () => assert.fail("no strip fallback"),
@@ -78,7 +80,7 @@ describe("createTeacherReadingWith: a failed create writes no reading", () => {
   it("creates one reading", async () => {
     const { db, deps } = fakeDb();
     const result = await run(deps);
-    assert.ok("readingId" in result && result.readingId === "reading-1" && result.draft.questionMode === "per_student");
+    assert.ok("readingId" in result && result.readingId === "reading-1" && result.questionMode === "per_student" && !result.existing);
     assert.equal(db.readings.length, 1);
   });
 

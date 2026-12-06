@@ -10,9 +10,10 @@ import { linkFetchRetryAt, recordLinkFetchAttempt } from "@/lib/link-fetch-attem
 import { LINK_FETCH_LIMITED_MESSAGE } from "@/lib/link-rate-limit";
 import { withRetryAt } from "@/lib/local-time";
 import { requestRetryClock } from "@/lib/request-time-zone";
+import { startSelfQuestionsAfterCreate } from "@/lib/create-then-generate";
 import { createSelfReadingWith } from "@/lib/self-reading-create";
 import { safeErrorFields } from "@/lib/safe-error-fields";
-import { createSelfReading, ensureSelfQuestions, getAllowance } from "@/lib/self-readings";
+import { createSelfReading, ensureSelfQuestions, findSelfReadingByToken, getAllowance } from "@/lib/self-readings";
 import { logStripFallback } from "@/lib/strip-fallback-log";
 import { readingFormInput, readingFormValues } from "@/lib/validate-reading";
 
@@ -24,22 +25,17 @@ import { readingFormInput, readingFormValues } from "@/lib/validate-reading";
 // form, with everything typed still there (see create-guard.ts).
 export async function createSelfReadingAction(_prev: ReadingFormState, formData: FormData): Promise<ReadingFormState> {
   const input = readingFormInput(formData);
-  // The new reading, for the background write.
-  const made: { current: { accountId: string; readingId: string } | null } = { current: null };
   const result = await guardCreate(
     (preWrite) =>
       createSelfReadingWith(input, preWrite, {
         requireAccount: requireSelfLearner,
         getAllowance: (accountId) => getAllowance(accountId),
+        findByCreateToken: (accountId, createToken) => findSelfReadingByToken(accountId, createToken),
         recordLinkFetch: (accountId) => recordLinkFetchAttempt(accountId),
         linkLimitedMessage: async (accountId) =>
           withRetryAt(LINK_FETCH_LIMITED_MESSAGE, await linkFetchRetryAt(accountId), await requestRetryClock()),
         fetchArticle: (url) => fetchArticle(url),
-        createSelfReading: async (accountId, draft) => {
-          const outcome = await createSelfReading(accountId, draft);
-          if (outcome.status === "created") made.current = { accountId, readingId: outcome.id };
-          return outcome;
-        },
+        createSelfReading: (accountId, draft) => createSelfReading(accountId, draft),
         log: (message, fields) => console.error(`createSelfReadingAction: ${message}`, fields),
         logStripFallback: (fields) => logStripFallback(fields),
       }),
@@ -52,21 +48,15 @@ export async function createSelfReadingAction(_prev: ReadingFormState, formData:
   );
   if ("state" in result) return result.state;
   // Starts the questions after the redirect is sent, through the same
-  // idempotent entry the reading pages use (ensureSelfQuestionsWith): one
-  // claim and one counted generation, however many of the create, page 1
-  // and page 2 ask. A failure is stored by the claim's release, so page 2
-  // shows Try again. Safe fields only.
-  const created = made.current;
-  if (created) {
-    after(() =>
-      ensureSelfQuestions(created.accountId, created.readingId).catch((error) =>
-        console.error("createSelfReadingAction: background questions failed", {
-          ...safeErrorFields(error),
-          readingId: created.readingId,
-        }),
-      ),
-    );
-  }
+  // idempotent entry the reading pages use (ensureSelfQuestionsWith), and
+  // only when this create inserted the reading: a create-token retry that
+  // landed on an existing reading starts nothing (result.created is unset;
+  // see startSelfQuestionsAfterCreate). Safe fields only.
+  startSelfQuestionsAfterCreate(result.created, {
+    ensureQuestions: (accountId, readingId) => ensureSelfQuestions(accountId, readingId),
+    schedule: (task) => after(task),
+    logFailed: (fields) => console.error("createSelfReadingAction: background questions failed", fields),
+  });
   // Always a replace (createOutcomeRedirect): Back from the new reading
   // goes to /learn, not to the filled-in form.
   const next = result.redirect;

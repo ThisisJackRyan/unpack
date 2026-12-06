@@ -120,7 +120,8 @@ describe("formatNextFree", () => {
 });
 
 describe("createSelfReadingStatements", () => {
-  const [lock, insert, after] = createSelfReadingStatements(ID, DRAFT, FREE);
+  const [lock, insert, byToken, after] = createSelfReadingStatements(ID, DRAFT, FREE);
+  const TOKEN = "0f5e7c1a-1111-4222-8333-944455556666";
 
   it("locks the account row first", () => {
     assert.equal(lock.text, "select id from teachers where id = $1::uuid for update");
@@ -128,14 +129,26 @@ describe("createSelfReadingStatements", () => {
   });
 
   it("inserts only for a self-learner under the allowance, counted in the rolling window", () => {
-    assert.match(insert.text, /^insert into self_readings \(account_id, title, source_url, body_text, grade_level, question_count, body_trimmed\)/);
+    assert.match(insert.text, /^insert into self_readings \(account_id, title, source_url, body_text, grade_level, question_count, body_trimmed, create_token\)/);
     assert.match(insert.text, /where exists \(select 1 from teachers where id = \$1::uuid and role = 'self_learner'\)/);
     // Only readings that hold their slot count (a failed generation gives
     // its slot back).
     assert.match(insert.text, /where account_id = \$1::uuid and slot_released_at is null\n    and created_at > now\(\) - make_interval\(days => \$7::int\)\) < \$8::int/);
-    assert.deepEqual(insert.params, [ID, "The fox", null, DRAFT.bodyText, "5", 3, 7, 5, false]);
+    // No create token: null, so the token check passes and no row matches.
+    assert.deepEqual(insert.params, [ID, "The fox", null, DRAFT.bodyText, "5", 3, 7, 5, false, null]);
     // Never class or student tables.
     assert.equal(/\b(classes|students|readings r|from readings)\b/.test(insert.text), false);
+  });
+
+  it("checks the create token under the lock, with the partial unique index as the backstop", () => {
+    assert.match(insert.text, /and \(\$10::uuid is null or not exists \(\n  select 1 from self_readings where account_id = \$1::uuid and create_token = \$10::uuid\)\)/);
+    assert.match(insert.text, /on conflict \(account_id, create_token\) where create_token is not null do nothing\nreturning id$/);
+    const [, withToken, lookup] = createSelfReadingStatements(ID, { ...DRAFT, createToken: TOKEN }, FREE);
+    assert.equal(withToken.params[9], TOKEN);
+    // The lookup comes after the insert (a fresh snapshot), scoped to the account.
+    assert.equal(lookup.text, "select id from self_readings where account_id = $1::uuid and create_token = $2::uuid");
+    assert.deepEqual(lookup.params, [ID, TOKEN]);
+    assert.deepEqual(byToken.params, [ID, null]);
   });
 
   it("then reads the window and the role for the outcome", () => {
@@ -147,14 +160,24 @@ describe("createSelfReadingStatements", () => {
 
 describe("createOutcome", () => {
   it("created when the insert returned a row", () => {
-    assert.deepEqual(createOutcome([[], [{ id: "r1" }], [{ used: 1, oldest: null, role: "self_learner" }]], FREE), {
+    assert.deepEqual(createOutcome([[], [{ id: "r1" }], [{ id: "r1" }], [{ used: 1, oldest: null, role: "self_learner" }]], FREE), {
       status: "created",
       id: "r1",
     });
   });
 
+  it("existing when nothing was inserted and the create token is on a reading, before the limit and the role", () => {
+    for (const state of [
+      { used: 5, oldest: "2026-10-21T09:30:00Z", role: "self_learner" },
+      { used: 2, oldest: null, role: "self_learner" },
+      { used: 0, oldest: null, role: "teacher" },
+    ]) {
+      assert.deepEqual(createOutcome([[], [], [{ id: "r0" }], [state]], FREE), { status: "existing", id: "r0" });
+    }
+  });
+
   it("limit_reached with the next free time", () => {
-    const outcome = createOutcome([[], [], [{ used: 5, oldest: "2026-10-21T09:30:00Z", role: "self_learner" }]], FREE);
+    const outcome = createOutcome([[], [], [], [{ used: 5, oldest: "2026-10-21T09:30:00Z", role: "self_learner" }]], FREE);
     assert.equal(outcome.status, "limit_reached");
     if (outcome.status === "limit_reached") {
       assert.equal(outcome.state.nextFreeAt?.toISOString(), "2026-10-28T09:30:00.000Z");
@@ -162,14 +185,15 @@ describe("createOutcome", () => {
   });
 
   it("not_allowed for a teacher or no account", () => {
-    assert.deepEqual(createOutcome([[], [], [{ used: 0, oldest: null, role: "teacher" }]], FREE), { status: "not_allowed" });
-    assert.deepEqual(createOutcome([[], [], [{ used: 0, oldest: null, role: null }]], FREE), { status: "not_allowed" });
+    assert.deepEqual(createOutcome([[], [], [], [{ used: 0, oldest: null, role: "teacher" }]], FREE), { status: "not_allowed" });
+    assert.deepEqual(createOutcome([[], [], [], [{ used: 0, oldest: null, role: null }]], FREE), { status: "not_allowed" });
   });
 });
 
 describe("createOutcomeRedirect", () => {
   it("replaces /learn/new in history, so Back from the new reading goes to /learn", () => {
     assert.deepEqual(createOutcomeRedirect({ status: "created", id: "r1" }), { path: "/learn/r/r1", type: "replace" });
+    assert.deepEqual(createOutcomeRedirect({ status: "existing", id: "r0" }), { path: "/learn/r/r0", type: "replace" });
     assert.deepEqual(createOutcomeRedirect({ status: "limit_reached", state: allowanceState(1, null, FREE) }), {
       path: "/learn/new",
       type: "replace",

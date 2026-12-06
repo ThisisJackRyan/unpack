@@ -131,9 +131,20 @@ describe("the create and publish actions", () => {
     for (const flow of ["src/lib/self-reading-create.ts", "src/lib/teacher-reading-create.ts"]) {
       const source = readFileSync(flow, "utf8");
       for (const call of source.match(/await deps\.\w+\(/g) ?? []) {
-        // Only the writes (and the fetch, with its own deadline) are awaited bare.
-        assert.match(call, /deps\.(createSelfReading|insertReading)\(/, `${flow}: ${call}`);
+        // Only the writes (and the fetch, with its own deadline) are awaited
+        // bare, and the create token lookup after a write's unique
+        // violation: past the first write the pre-write deadline no longer
+        // applies (it may have passed during the write), and the read has
+        // DB_READ_TIMEOUT_MS.
+        assert.match(call, /deps\.(createSelfReading|insertReading|findByCreateToken)\(/, `${flow}: ${call}`);
       }
+      // The create token lookup before the first write is bounded.
+      assert.match(source, /await withDeadline\(deps\.findByCreateToken\(/, flow);
+      assert.equal((source.match(/await deps\.findByCreateToken\(/g) ?? []).length, 1, `${flow}: only the lookup after a conflict is bare`);
+      assert.ok(
+        source.indexOf("await deps.findByCreateToken(") > source.indexOf("isCreateTokenConflict(error"),
+        `${flow}: the bare lookup is the one after the write's conflict`,
+      );
     }
     const questions = readFileSync(files.questions, "utf8");
     assert.doesNotMatch(questions, /await getOrCreateTeacher\(/);

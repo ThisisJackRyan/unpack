@@ -21,7 +21,9 @@ import type { ReadingFormData } from "./validate-reading";
 // Obviously fake values, never real people or readings.
 const CLERK_ID = "user_2FAKECLERKID123";
 const READING_TEXT = "FAKE READING TEXT about volcanoes";
-const FORBIDDEN = [CLERK_ID, READING_TEXT, "Failed query", "select", "insert", "params"];
+// A create token (create-token.ts): sent with the creates below, never logged.
+const CREATE_TOKEN = "0f5e7c1a-1111-4222-8333-944455556666";
+const FORBIDDEN = [CLERK_ID, READING_TEXT, CREATE_TOKEN, "Failed query", "select", "insert", "params"];
 
 // Every query goes to this instead of the network: Neon's HTTP endpoint
 // replying with a Postgres error that echoes the input, as the real one does.
@@ -52,12 +54,13 @@ async function failedSelect(): Promise<unknown> {
   return caught(() => db.select().from(teachers).where(eq(teachers.clerkUserId, CLERK_ID)));
 }
 
-// A real drizzle insert of reading text, failing in Postgres.
+// A real drizzle insert of reading text, failing in Postgres. The detail
+// echoes the row, create token included, as Postgres does.
 async function failedInsert(): Promise<unknown> {
   pgReply({
     message: "insert or update on table \"readings\" violates foreign key constraint",
     code: "23503",
-    detail: `Failing row contains (${READING_TEXT}).`,
+    detail: `Failing row contains (${READING_TEXT}, ${CREATE_TOKEN}).`,
     constraint: "readings_class_id_classes_id_fk",
   });
   return caught(() =>
@@ -390,9 +393,10 @@ describe("call sites log only safe fields", () => {
   it("createSelfReadingWith: a failed create transaction", async () => {
     const logs: [string, Record<string, unknown>][] = [];
     const error = await failedInsert();
-    await createSelfReadingWith({ ...TEXT, questionMode: null }, new AbortController().signal, {
+    await createSelfReadingWith({ ...TEXT, questionMode: null, createToken: CREATE_TOKEN }, new AbortController().signal, {
       requireAccount: async () => ({ id: "account-1" }),
       getAllowance: async () => ({ remaining: 5 }),
+      findByCreateToken: async () => undefined,
       recordLinkFetch: async () => true,
       linkLimitedMessage: async () => "",
       fetchArticle: failing(new Error("no fetch")),
@@ -409,9 +413,10 @@ describe("call sites log only safe fields", () => {
   it("createTeacherReadingWith: a failed insert", async () => {
     const logs: [string, Record<string, unknown>][] = [];
     const error = await failedInsert();
-    await createTeacherReadingWith("class-1", { ...TEXT, questionMode: "shared" }, new AbortController().signal, {
+    await createTeacherReadingWith("class-1", { ...TEXT, questionMode: "shared", createToken: CREATE_TOKEN }, new AbortController().signal, {
       requireTeacher: async () => ({ id: "teacher-1" }),
       ownsClass: async () => true,
+      findByCreateToken: async () => undefined,
       recordLinkFetch: async () => true,
       linkLimitedMessage: async () => "",
       fetchArticle: failing(new Error("no fetch")),

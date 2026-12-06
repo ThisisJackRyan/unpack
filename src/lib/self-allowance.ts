@@ -34,7 +34,9 @@
 // lock wait, sees every reading (and every slot taken back) a previous
 // holder committed, so 20 concurrent creates make exactly 5, and creates
 // racing Try agains on released readings together never pass 5. A release
-// takes no lock: it only ever frees a slot.
+// takes no lock: it only ever frees a slot. The create token's check
+// (create-token.ts) runs under the same lock, so concurrent creates with
+// one token make one reading and use one slot.
 
 import type { GradeLevel } from "./grade-levels";
 import type { Statement } from "./link-rate-limit";
@@ -120,6 +122,9 @@ export type SelfReadingDraft = {
   bodyTrimmed: boolean;
   gradeLevel: GradeLevel;
   questionCount: number;
+  // The form's create token (create-token.ts), already parsed; null or
+  // absent: no token, the create works as it always did.
+  createToken?: string | null;
 };
 
 // The readings that hold a slot: created in the window ($n: window days)
@@ -144,22 +149,34 @@ where account_id = $1::uuid and slot_released_at is null
 
 // The create, as ONE READ COMMITTED transaction (see the top of this file):
 // 1. Lock the account row.
-// 2. Insert the reading only if the account is a self-learner and fewer
-//    than the allowance hold a slot in the window (a fresh snapshot after
-//    the lock wait, so the count is exact).
-// 3. Where things stand now: the window's count and oldest, and the role.
+// 2. Insert the reading only if the account is a self-learner, fewer than
+//    the allowance hold a slot in the window (a fresh snapshot after the
+//    lock wait, so the count is exact), and no reading of the account
+//    already has this create token (create-token.ts). The token check is
+//    under the same lock, so a concurrent create with the same token waits
+//    here and then sees the first one's reading: it lands on it, with no
+//    second row and no second slot. ON CONFLICT DO NOTHING on the partial
+//    unique index is the backstop for any insert that didn't take the lock.
+// 3. The account's reading with this token, if any (none without a token).
+//    A later statement, so a fresh snapshot: it sees a reading committed
+//    while this one waited.
+// 4. Where things stand now: the window's count and oldest, and the role.
 export function createSelfReadingStatements(
   accountId: string,
   draft: SelfReadingDraft,
   allowance: ReadingAllowance,
 ): Statement[] {
+  const createToken = draft.createToken ?? null;
   return [
     { text: "select id from teachers where id = $1::uuid for update", params: [accountId] },
     {
-      text: `insert into self_readings (account_id, title, source_url, body_text, grade_level, question_count, body_trimmed)
-select $1::uuid, $2::text, $3::text, $4::text, $5::grade_level, $6::int, $9::boolean
+      text: `insert into self_readings (account_id, title, source_url, body_text, grade_level, question_count, body_trimmed, create_token)
+select $1::uuid, $2::text, $3::text, $4::text, $5::grade_level, $6::int, $9::boolean, $10::uuid
 where exists (select 1 from teachers where id = $1::uuid and role = 'self_learner')
 and ${heldSlotsSql(7)} < $8::int
+and ($10::uuid is null or not exists (
+  select 1 from self_readings where account_id = $1::uuid and create_token = $10::uuid))
+on conflict (account_id, create_token) where create_token is not null do nothing
 returning id`,
       params: [
         accountId,
@@ -171,8 +188,10 @@ returning id`,
         allowance.windowDays,
         allowance.readings,
         draft.bodyTrimmed,
+        createToken,
       ],
     },
+    selfReadingByTokenStatement(accountId, createToken),
     {
       text: `select w.used, w.oldest, (select role from teachers where id = $1::uuid) as role
 from (
@@ -186,8 +205,20 @@ from (
   ];
 }
 
+// The account's reading with this create token: no rows for another
+// account's, or for no token (= null matches nothing). $1 account, $2 token.
+export function selfReadingByTokenStatement(accountId: string, createToken: string | null): Statement {
+  return {
+    text: "select id from self_readings where account_id = $1::uuid and create_token = $2::uuid",
+    params: [accountId, createToken],
+  };
+}
+
 export type CreateOutcome =
   | { status: "created"; id: string }
+  // The create token is already on this reading of the account (a retry
+  // after a lost reply, or a double submit): nothing inserted, no slot used.
+  | { status: "existing"; id: string }
   | { status: "limit_reached"; state: AllowanceState }
   // No such account, or it isn't a self-learner (now).
   | { status: "not_allowed" };
@@ -201,6 +232,7 @@ export type CreateRedirect = { path: string; type: "replace" };
 export function createOutcomeRedirect(outcome: CreateOutcome): CreateRedirect {
   switch (outcome.status) {
     case "created":
+    case "existing":
       return { path: `/learn/r/${outcome.id}`, type: "replace" };
     case "limit_reached":
       return { path: "/learn/new", type: "replace" };
@@ -217,7 +249,11 @@ export function allowanceFromRow(row: Record<string, unknown> | undefined, allow
 export function createOutcome(results: Record<string, unknown>[][], allowance: ReadingAllowance): CreateOutcome {
   const inserted = results[1]?.[0];
   if (inserted) return { status: "created", id: String(inserted.id) };
-  const row = results[2]?.[0];
+  // Checked before the role and the allowance: a retry at the limit (its
+  // first try took the last slot) still lands on its reading.
+  const existing = results[2]?.[0];
+  if (existing) return { status: "existing", id: String(existing.id) };
+  const row = results[3]?.[0];
   if (row?.role !== "self_learner") return { status: "not_allowed" };
   return { status: "limit_reached", state: allowanceFromRow(row, allowance) };
 }

@@ -59,6 +59,8 @@ function fakeDb() {
   const deps: SelfCreateDeps = {
     requireAccount: async () => ({ id: "account-1" }),
     getAllowance: async () => ({ remaining: db.remaining() }),
+    // No create token in these tests (create-token.test.ts has them).
+    findByCreateToken: async () => assert.fail("no create token sent"),
     recordLinkFetch: async () => {
       db.linkFetches += 1;
       return true;
@@ -107,7 +109,10 @@ describe("createSelfReadingWith: a failed create uses no weekly slot and no limi
   it("creates: one row (the slot), a replace redirect to the reading", async () => {
     const { db, deps } = fakeDb();
     const result = await run(textInput(), deps);
-    assert.deepEqual(result, { redirect: { path: "/learn/r/reading-1", type: "replace" } });
+    assert.deepEqual(result, {
+      redirect: { path: "/learn/r/reading-1", type: "replace" },
+      created: { accountId: "account-1", readingId: "reading-1" },
+    });
     assert.equal(db.readings.length, 1);
     assert.equal(db.remaining(), ALLOWANCE.readings - 1);
     assert.equal(db.linkFetches, 0, "pasted text records no link fetch");
@@ -152,7 +157,10 @@ describe("createSelfReadingWith: a failed create uses no weekly slot and no limi
     assert.equal(db.remaining(), ALLOWANCE.readings);
     // And the next try works, on the same slot.
     db.failCreate = false;
-    assert.deepEqual(await run(input, deps), { redirect: { path: "/learn/r/reading-1", type: "replace" } });
+    assert.deepEqual(await run(input, deps), {
+      redirect: { path: "/learn/r/reading-1", type: "replace" },
+      created: { accountId: "account-1", readingId: "reading-1" },
+    });
     assert.equal(db.remaining(), ALLOWANCE.readings - 1);
   });
 
@@ -254,7 +262,10 @@ describe("createSelfReadingWith: a long linked article is trimmed, pasted text i
       return { ...article, url };
     };
     const result = await run(linkInput(), deps, 1000);
-    assert.deepEqual(result, { redirect: { path: "/learn/r/reading-1", type: "replace" } });
+    assert.deepEqual(result, {
+      redirect: { path: "/learn/r/reading-1", type: "replace" },
+      created: { accountId: "account-1", readingId: "reading-1" },
+    });
     assert.equal(db.readings.length, 1);
     const [saved] = db.readings;
     assert.equal(saved.bodyTrimmed, true);
@@ -311,7 +322,10 @@ describe("createSelfReadingWith: the strip fallback's log line", () => {
     deps.logStripFallback = (fields) => logStripFallback(fields, (line) => lines.push(line));
     deps.log = (...args) => errors.push(args);
     const result = await run(textInput({ source: "link", url, title: "", bodyText: "" }), deps);
-    assert.deepEqual(result, { redirect: { path: "/learn/r/reading-1", type: "replace" } });
+    assert.deepEqual(result, {
+      redirect: { path: "/learn/r/reading-1", type: "replace" },
+      created: { accountId: "account-1", readingId: "reading-1" },
+    });
     assert.match(db.readings[0].bodyText, new RegExp(STRIP_FALLBACK_TEXT_MARKER));
     assert.equal(lines.length, 1);
     assert.deepEqual(JSON.parse(lines[0]), {

@@ -1,6 +1,6 @@
 import "server-only";
 import { and, desc, eq } from "drizzle-orm";
-import { db, getSql, schema } from "@/db";
+import { db, schema } from "@/db";
 import type { Class, Reading } from "@/db/schema";
 import { isUuid } from "./classes";
 import type { StatementExecutor } from "./link-rate-limit";
@@ -16,6 +16,7 @@ import {
   type ReadingCap,
 } from "./reading-cap";
 import { deleteReadingWith, type DeleteReadingResult } from "./reading-delete";
+import { insertOutcome, insertReadingStatements, readingByTokenStatement, type InsertOutcome } from "./reading-insert";
 import { editApplied, editReadingStatements } from "./shared-questions";
 import type { ReadingSettings } from "./validate-reading";
 
@@ -28,6 +29,9 @@ export type ReadingDraft = ReadingSettings & {
   sourceUrl: string | null;
   // A linked article cut to the length limit (see trim-article.ts).
   bodyTrimmed: boolean;
+  // The form's create token (create-token.ts), already parsed; null or
+  // absent: no token, the insert works as it always did.
+  createToken?: string | null;
 };
 
 export type ReadingListItem = Pick<
@@ -97,26 +101,31 @@ export async function getReadingForTeacher(
 }
 
 // Adds a draft reading to the class if the class belongs to the teacher.
-// Returns undefined when it doesn't (nothing is inserted).
+// Returns undefined when it doesn't (nothing is inserted). With a create
+// token already on one of the class's readings, returns that reading
+// (existing: true) and inserts nothing (see reading-insert.ts).
 export async function insertReading(
   classId: string,
   teacherId: string,
   draft: ReadingDraft,
-): Promise<{ id: string } | undefined> {
+  execute: StatementExecutor = neonExecutor,
+): Promise<InsertOutcome> {
   if (!isUuid(classId)) return undefined;
-  const sql = getSql();
-  const rows = await sql`
-    insert into readings
-      (class_id, title, source_url, body_text, body_trimmed, grade_level, question_count, question_mode, status)
-    select c.id, ${draft.title}, ${draft.sourceUrl}, ${draft.bodyText}, ${draft.bodyTrimmed},
-      ${draft.gradeLevel}::grade_level, ${draft.questionCount},
-      ${draft.questionMode}::question_mode, 'draft'
-    from classes c
-    where c.id = ${classId} and c.teacher_id = ${teacherId}
-    returning id
-  `;
-  const row = rows[0] as { id: string } | undefined;
-  return row && { id: row.id };
+  return insertOutcome(await execute(insertReadingStatements(classId, teacherId, draft)));
+}
+
+// The class's reading with this create token (create-token.ts), if the
+// class is the teacher's: a read, before any link fetch, so a retry after
+// a lost reply opens its reading without fetching the link again.
+export async function findReadingByToken(
+  classId: string,
+  teacherId: string,
+  createToken: string,
+  execute: StatementExecutor = neonExecutor,
+): Promise<string | undefined> {
+  if (!isUuid(classId)) return undefined;
+  const [rows = []] = await execute([readingByTokenStatement(classId, teacherId, createToken)]);
+  return rows[0] ? String(rows[0].id) : undefined;
 }
 
 // Saves the edit page: any change to a draft (clearing its shared
