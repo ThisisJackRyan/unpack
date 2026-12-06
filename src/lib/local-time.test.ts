@@ -96,3 +96,40 @@ describe("formatNextFree a week out", () => {
     assert.equal(formatNextFree(lateFriday, now, "UTC"), "next Saturday at 3:00 AM");
   });
 });
+
+describe("formatNextFree across a daylight-saving change (tomorrow and next <weekday> together)", () => {
+  const CHICAGO = "America/Chicago";
+
+  it("fall back: the same weekday one calendar week later (169 hours) is next <weekday>", () => {
+    // Saturday 2026-10-31, 11:30 PM CDT (UTC-5); Chicago falls back Sunday 2026-11-01.
+    const now = new Date("2026-11-01T04:30:00Z");
+    // Saturday 2026-11-07, 11:45 PM CST (UTC-6): 169h15m later.
+    assert.equal(formatNextFree(new Date("2026-11-08T05:45:00Z"), now, CHICAGO), "next Saturday at 11:45 PM");
+    // Saturday 2026-11-07, 12:00 AM CST: 6 days 1h30m later, still next Saturday.
+    assert.equal(formatNextFree(new Date("2026-11-07T06:00:00Z"), now, CHICAGO), "next Saturday at 12:00 AM");
+    // Sunday, the 25-hour day, is tomorrow even 30 minutes out; Monday is on Monday.
+    assert.equal(formatNextFree(new Date("2026-11-01T05:00:00Z"), now, CHICAGO), "tomorrow at 12:00 AM");
+    assert.equal(formatNextFree(new Date("2026-11-02T05:30:00Z"), now, CHICAGO), "tomorrow at 11:30 PM");
+    assert.equal(formatNextFree(new Date("2026-11-02T06:15:00Z"), now, CHICAGO), "on Monday at 12:15 AM");
+    // Friday 2026-11-06, 11:00 PM: 6+ days away but a different weekday.
+    assert.equal(formatNextFree(new Date("2026-11-07T05:00:00Z"), now, CHICAGO), "on Friday at 11:00 PM");
+  });
+
+  it("spring forward: the same weekday one calendar week later (167 hours) is next <weekday>", () => {
+    // Saturday 2027-03-13, 11:30 PM CST (UTC-6); Chicago springs forward Sunday 2027-03-14.
+    const now = new Date("2027-03-14T05:30:00Z");
+    // Saturday 2027-03-20, 12:00 AM CDT (UTC-5): only 5 days 23h30m later,
+    // but six calendar days out on today's weekday.
+    assert.equal(formatNextFree(new Date("2027-03-20T05:00:00Z"), now, CHICAGO), "next Saturday at 12:00 AM");
+    // Saturday 2027-03-20, 11:15 PM CDT: 166h45m later.
+    assert.equal(formatNextFree(new Date("2027-03-21T04:15:00Z"), now, CHICAGO), "next Saturday at 11:15 PM");
+    // Sunday, the 23-hour day, is tomorrow; Monday 12:15 AM (23h45m later) is not.
+    assert.equal(formatNextFree(new Date("2027-03-15T04:30:00Z"), now, CHICAGO), "tomorrow at 11:30 PM");
+    assert.equal(formatNextFree(new Date("2027-03-15T05:15:00Z"), now, CHICAGO), "on Monday at 12:15 AM");
+    // Friday 2027-03-19, 11:30 PM CDT: a different weekday.
+    assert.equal(formatNextFree(new Date("2027-03-20T04:30:00Z"), now, CHICAGO), "on Friday at 11:30 PM");
+    // Same instants told in UTC: Sunday 5:30 AM now, next Sunday 5:00 AM is next Sunday.
+    assert.equal(formatNextFree(new Date("2027-03-21T05:00:00Z"), now, "UTC"), "next Sunday at 5:00 AM");
+    assert.equal(formatNextFree(new Date("2027-03-15T04:30:00Z"), now, "UTC"), "tomorrow at 4:30 AM");
+  });
+});
