@@ -41,6 +41,12 @@ const TOKEN_HASH = hashSessionToken(TOKEN);
 const DETAIL = "FAKE-DETAIL-MARKER";
 const HINT = "FAKE-HINT-MARKER";
 const WHERE = "FAKE-WHERE-MARKER";
+// AWS's own documentation example key ids, not real keys.
+const AWS_KEY = "AKIAIOSFODNN7EXAMPLE";
+const AWS_TEMP_KEY = "ASIAIOSFODNN7EXAMPLE";
+// Joined by "_" to a scheme run of 65 or more before "://", as in the
+// PR 36 review: [a-z0-9.+-] only, starting with a longer alphanumeric piece.
+const LONG_SCHEME_RUN = "deploy7channel" + ".abc-def+g1".repeat(6);
 const FORBIDDEN = [CLERK_ID, TOKEN, TOKEN_HASH, DETAIL, HINT, WHERE, "Failed query", "params:", "detail:", "hint:", "where:", "select"];
 
 function assertClean(text: string) {
@@ -421,6 +427,81 @@ describe("sanitizeLogArgs", () => {
     }
   });
 
+  it("replaces an AWS access key id (AKIA or ASIA and 16 more) alone, in text, in paths and queries", () => {
+    const cases: [string, string][] = [
+      [AWS_KEY, REDACTED_PART],
+      [AWS_TEMP_KEY, REDACTED_PART],
+      [`rotated ${AWS_KEY} today`, `rotated ${REDACTED_PART} today`],
+      [`keys ${AWS_KEY},${AWS_TEMP_KEY}.`, `keys ${REDACTED_PART},${REDACTED_PART}.`],
+      [`AWS_ACCESS_KEY_ID=${AWS_KEY}`, `AWS_ACCESS_KEY_ID=${REDACTED_PART}`],
+      // Joined by "_" counts as apart (unlike \b).
+      [`k_${AWS_KEY} and ${AWS_TEMP_KEY}_x`, `k_${REDACTED_PART} and ${REDACTED_PART}_x`],
+      // A path or query without a scheme: the key only.
+      [`GET /bucket/${AWS_KEY}/obj`, `GET /bucket/${REDACTED_PART}/obj`],
+      [`?X-Amz-Credential=${AWS_TEMP_KEY}/20261205/us-east-1&x=1`, `?X-Amz-Credential=${REDACTED_PART}/20261205/us-east-1&x=1`],
+      // A whole URL goes, as any URL does.
+      [`fetch https://s3.invalid/b/${AWS_KEY}?k=${AWS_TEMP_KEY} failed`, `fetch ${REDACTED_PART} failed`],
+      // Two keys joined are one longer token, taken by the token rule.
+      [`id ${AWS_KEY}${AWS_TEMP_KEY}`, `id ${REDACTED_PART}`],
+    ];
+    for (const [text, expected] of cases) {
+      assert.equal(looksLikeErrorDump(text), false, text);
+      assert.equal(redactLogText(text), expected, text);
+      assert.equal(sanitizeLogArg(text), expected, text);
+    }
+    // An error line is error text, as before.
+    assert.equal(redactLogText(`TypeError: bad key ${AWS_KEY}`), REDACTED_TEXT);
+  });
+
+  it("leaves AWS near-misses to the other rules: no partial key id is cut out of a longer run", () => {
+    // 15 after the prefix, 17 after it (a longer run, never a key id, and
+    // never split into "[redacted]E" either), and lowercase: none is an
+    // AWS key id, and each is too short for the token rule (24).
+    for (const text of ["AKIAIOSFODNN7EXAMP", "ASIAIOSFODNN7EXAMPLE7", `${AWS_KEY}7`, "akiaiosfodnn7example", "AkiaIOSFODNN7EXAMPLE"]) {
+      assert.equal(redactLogText(`id ${text} seen`), `id ${text} seen`, text);
+    }
+    // 17 and more, long enough for the token rule: taken whole.
+    assert.equal(redactLogText(`id ${AWS_KEY}123456 seen`), `id ${REDACTED_PART} seen`);
+  });
+
+  it("redacts AWS key ids in object values and keys, through the console", () => {
+    assert.deepEqual(sanitizeLogArg({ awsKey: AWS_KEY, note: `temp ${AWS_TEMP_KEY}`, list: [AWS_KEY] }), {
+      awsKey: REDACTED_PART,
+      note: `temp ${REDACTED_PART}`,
+      list: [REDACTED_PART],
+    });
+    const { target, output } = capturingConsole();
+    installSafeConsole(target);
+    target.warn({ awsKey: AWS_KEY, [AWS_TEMP_KEY]: 1, nested: { list: [`key ${AWS_KEY}`] } });
+    target.error("aws key %s", AWS_TEMP_KEY);
+    target.log(`creds ${AWS_KEY}`);
+    target.dir({ awsKey: AWS_KEY });
+    const text = output();
+    assert.ok(!text.includes("IOSFODNN7EXAMPLE"), text);
+    assert.ok(text.includes(REDACTED_PART), text);
+  });
+
+  it("a long scheme run joined by _ to an id or key before it leaves no piece of the id (PR 36 review)", () => {
+    const cases = [
+      { text: `client_9991636202_${LONG_SCHEME_RUN}://x`, secret: "9991636202" },
+      { text: `sk_live_FAKE1234567890_${LONG_SCHEME_RUN}://x`, secret: "FAKE1234567890" },
+      { text: `inv_FAKE1234567890_${LONG_SCHEME_RUN}://x`, secret: "FAKE1234567890" },
+    ];
+    for (const { text, secret } of cases) {
+      for (const out of [redactLogText(text), redactLogText(`see ${text} now`), sanitizeLogArg({ text }) as Record<string, string>]) {
+        const printed = typeof out === "string" ? out : out.text;
+        assert.ok(!printed.includes(secret), `${text}\n-> ${printed}`);
+        assert.ok(!printed.includes("://x"), printed);
+      }
+    }
+    // As before PR 36: the URL starts at the run's first word start.
+    assert.equal(redactLogText(`client_9991636202_${LONG_SCHEME_RUN}://x`), `${REDACTED_PART}.${REDACTED_PART}`);
+    // A long run not joined to a word is still taken from where it starts.
+    const digits = "9".repeat(70);
+    assert.equal(redactLogText(`at ${digits}://x end`), `at ${REDACTED_PART} end`);
+    assert.equal(redactLogText(`at ${LONG_SCHEME_RUN}://x end`), `at ${REDACTED_PART} end`);
+  });
+
   it("a real DrizzleQueryError never leaks its SQL, params, or Neon detail", async () => {
     const error = await failedSessionLookup();
     // The error really carries them (so the test means something).
@@ -647,6 +728,14 @@ describe("long text is cut before it is cleaned", () => {
     ["key-like, clerk ids", "user_".repeat(HUGE / 5)],
     ["key-like, mixed case", "aB".repeat(HUGE / 2)],
     ["urls", "a://".repeat(HUGE / 4)],
+    ["urls, long schemes joined by _", (`client_9991636202_${LONG_SCHEME_RUN}://x `).repeat(HUGE / 103)],
+    ["urls, a long scheme with many word starts", "_" + "a-".repeat(HUGE / 2) + "://x"],
+    // AWS key ids.
+    ["aws key ids, joined", AWS_KEY.repeat(HUGE / 20)],
+    ["aws key ids, spaced", `${AWS_KEY} ${AWS_TEMP_KEY} `.repeat(HUGE / 42)],
+    ["aws key ids, joined by _", `${AWS_KEY}_`.repeat(HUGE / 21)],
+    ["aws prefix, long run", "AKIA" + "A1B2C3D4".repeat(HUGE / 8)],
+    ["aws prefix, repeated", "ASIA".repeat(HUGE / 4)],
     // Error lines.
     ["error class at the end", "a".repeat(HUGE) + "Error"],
     ["error codes", "Error [".repeat(HUGE / 7)],

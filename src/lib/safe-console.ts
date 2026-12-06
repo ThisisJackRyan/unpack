@@ -58,7 +58,7 @@
 // which keeps raw errors, and text taken from them, away from log calls.
 
 import { format, inspect, types } from "node:util";
-import { FIXED_ERROR_MESSAGES, safeErrorFields } from "./safe-error-fields";
+import { AWS_KEY_ID_PREFIX, FIXED_ERROR_MESSAGES, safeErrorFields } from "./safe-error-fields";
 
 export const CONSOLE_METHODS = ["error", "warn", "log", "info", "debug", "trace", "dir", "assert"] as const;
 
@@ -200,17 +200,68 @@ function redactEmails(text: string): string {
   return last === 0 ? text : out + text.slice(last);
 }
 
+// A scheme's characters, a URL's rest after "://", and what \b reads as a
+// word character (no u flag, so ASCII only).
+const SCHEME_CHAR = /[a-z0-9+.-]/i;
+const SCHEME_START = /[a-z]/i;
+const WORD_CHAR = /\w/;
+const URL_REST = /[^\s'"`<>]*/y;
+// A scheme run this long, not joined to a word before it, is taken whole.
+const LONG_SCHEME = 65;
+
+// Each URL or connection string replaced by REDACTED_PART. The same
+// matches as /\b[a-z][a-z0-9+.-]*:\/\/[^\s'"`<>]*/gi, in linear time: that
+// one, tried at each word start in a long run with no "://" ("a-a-a-..."),
+// reads on to the run's end every time. Here each "://" is found first,
+// and its scheme run (the SCHEME_CHAR characters right before it) read
+// once: the URL starts where the regex's leftmost match would, the first
+// letter in the run at a word start.
+//
+// One addition: a run of LONG_SCHEME or more starting at a word start or
+// after a character that is not a word character (so a long run starting
+// with a digit) is taken from where it starts. Not when it is joined by "_"
+// to a word before it ("client_9991636202_<run>://x"): that word's own
+// rule (a Clerk id, a key, a token) needs the run's start too, and once
+// the URL took it, the word was left too short for any rule to catch.
+function redactUrls(text: string): string {
+  let out = "";
+  let last = 0;
+  let from = 0;
+  for (let colon = text.indexOf("://", from); colon !== -1; colon = text.indexOf("://", from)) {
+    // A previous URL ends at whitespace, a quote, or the text's end, none
+    // a scheme character, so the walk back never reaches into it.
+    let run = colon;
+    while (run > last && SCHEME_CHAR.test(text[run - 1])) run -= 1;
+    let start = -1;
+    if (colon - run >= LONG_SCHEME && text[run - 1] !== "_") {
+      start = run;
+    } else {
+      for (let i = run; i < colon; i += 1) {
+        if (SCHEME_START.test(text[i]) && (i === 0 || !WORD_CHAR.test(text[i - 1]))) {
+          start = i;
+          break;
+        }
+      }
+    }
+    if (start === -1) {
+      from = colon + 1;
+      continue;
+    }
+    URL_REST.lastIndex = colon + 3;
+    URL_REST.exec(text);
+    out += text.slice(last, start) + REDACTED_PART;
+    last = URL_REST.lastIndex;
+    from = last;
+  }
+  return last === 0 ? text : out + text.slice(last);
+}
+
 // Parts of other text that are data: replaced, the rest kept. A rule here
 // must read text of MAX_LOG_TEXT_LENGTH in well under a few milliseconds:
 // none may read on to the end of a long run from each of its characters.
 const PART_PATTERNS: (RegExp | ((text: string) => string))[] = [
-  // A URL or a connection string, and a bare www. host. A scheme of up
-  // to 64 characters starts at a word start, as before; a longer run
-  // before "://" is matched from where the run starts. Unbounded,
-  // \b[a-z][a-z0-9+.-]* read on to the end of a long run from each word
-  // start in it ("a-a-a-..."). Every URL that caught is still caught, to
-  // the same end; a long run starting with a digit is now caught too.
-  /(?:\b[a-z][a-z0-9+.-]{0,63}|(?<![a-z0-9+.-])[a-z0-9+.-]{65,}):\/\/[^\s'"`<>]*/gi,
+  // A URL or a connection string (see redactUrls), and a bare www. host.
+  redactUrls,
   /\bwww\.[^\s'"`<>]+/gi,
   // An email.
   redactEmails,
@@ -234,6 +285,13 @@ const PART_PATTERNS: (RegExp | ((text: string) => string))[] = [
   // each one read the rest of the run again.
   /\b(?=[A-Za-z0-9_]*\d)(?=[A-Za-z0-9_]*[A-Za-z])[A-Za-z0-9_]{24,}\b/g,
   /(?<![A-Za-z0-9+/_-])(?=[A-Za-z0-9+/_-]*[a-z])(?=[A-Za-z0-9+/_-]*[A-Z])(?=[A-Za-z0-9+/_-]*\d)[A-Za-z0-9+/_-]{40,}={0,2}/g,
+  // An AWS access key id: AKIA or ASIA and exactly 16 uppercase letters or
+  // digits, the 20 characters every one has. Last, so it changes nothing
+  // the rules above already took (a key joined into a longer token). Not
+  // next to another letter or digit (a 21-character run is no key id, and
+  // isn't cut into a redacted part and a kept rest), but "_" may join it
+  // ("aws_key_AKIA..."), unlike \b. Fixed length, so linear.
+  new RegExp(`(?<![A-Za-z0-9])${AWS_KEY_ID_PREFIX}[A-Z0-9]{16}(?![A-Za-z0-9])`, "g"),
 ];
 
 function hasUnlistedErrorLine(text: string): boolean {
