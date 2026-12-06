@@ -494,12 +494,33 @@ describe("sanitizeLogArgs", () => {
         assert.ok(!printed.includes("://x"), printed);
       }
     }
-    // As before PR 36: the URL starts at the run's first word start.
-    assert.equal(redactLogText(`client_9991636202_${LONG_SCHEME_RUN}://x`), `${REDACTED_PART}.${REDACTED_PART}`);
+    // The joined word and the URL go together, as one part.
+    assert.equal(redactLogText(`client_9991636202_${LONG_SCHEME_RUN}://x`), REDACTED_PART);
+    assert.equal(redactLogText(`see client_9991636202_${LONG_SCHEME_RUN}://x now`), `see ${REDACTED_PART} now`);
+    assert.equal(redactLogText(`a.b-client_9991636202_${LONG_SCHEME_RUN}://x`), `a.b-${REDACTED_PART}`);
     // A long run not joined to a word is still taken from where it starts.
     const digits = "9".repeat(70);
     assert.equal(redactLogText(`at ${digits}://x end`), `at ${REDACTED_PART} end`);
     assert.equal(redactLogText(`at ${LONG_SCHEME_RUN}://x end`), `at ${REDACTED_PART} end`);
+  });
+
+  it("a 65+ scheme run joined by _ to a key or id leaks neither the key nor the URL (PR 36 review, follow-up)", () => {
+    const prefixes = [
+      { prefix: "client_9991636202_", secret: "9991636202" },
+      { prefix: "sk_live_51HfakeFAKEfake00_", secret: "51Hfake" },
+      { prefix: "inv_12345abc_", secret: "12345abc" },
+    ];
+    const runs = ["a".repeat(70), "a.b-".repeat(18), "9.b-".repeat(18), ".".repeat(70) + "ab", "ab+.".repeat(18)];
+    for (const { prefix, secret } of prefixes) {
+      for (const run of runs) {
+        const text = `${prefix}${run}://host/path`;
+        assert.equal(redactLogText(text), REDACTED_PART, text);
+        for (const out of [redactLogText(`see ${text} now`), (sanitizeLogArg({ text }) as Record<string, string>).text]) {
+          for (const piece of [secret, "host", "path"]) assert.ok(!out.includes(piece), `${text}\n-> ${out}`);
+        }
+        assert.equal(redactLogText(`see ${text} now`), `see ${REDACTED_PART} now`);
+      }
+    }
   });
 
   it("a real DrizzleQueryError never leaks its SQL, params, or Neon detail", async () => {
@@ -729,6 +750,8 @@ describe("long text is cut before it is cleaned", () => {
     ["key-like, mixed case", "aB".repeat(HUGE / 2)],
     ["urls", "a://".repeat(HUGE / 4)],
     ["urls, long schemes joined by _", (`client_9991636202_${LONG_SCHEME_RUN}://x `).repeat(HUGE / 103)],
+    ["urls, long runs joined by _, unspaced", ("x_" + "a".repeat(70) + "://").repeat(HUGE / 75)],
+    ["urls, long runs after a long _-joined word", "a_".repeat(HUGE / 4) + "a".repeat(70) + "://x " + "a_".repeat(HUGE / 4)],
     ["urls, a long scheme with many word starts", "_" + "a-".repeat(HUGE / 2) + "://x"],
     // AWS key ids.
     ["aws key ids, joined", AWS_KEY.repeat(HUGE / 20)],

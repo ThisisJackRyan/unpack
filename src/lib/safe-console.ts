@@ -206,7 +206,7 @@ const SCHEME_CHAR = /[a-z0-9+.-]/i;
 const SCHEME_START = /[a-z]/i;
 const WORD_CHAR = /\w/;
 const URL_REST = /[^\s'"`<>]*/y;
-// A scheme run this long, not joined to a word before it, is taken whole.
+// A scheme run this long is taken whole (with the word it is "_"-joined to).
 const LONG_SCHEME = 65;
 
 // Each URL or connection string replaced by REDACTED_PART. The same
@@ -219,10 +219,19 @@ const LONG_SCHEME = 65;
 //
 // One addition: a run of LONG_SCHEME or more starting at a word start or
 // after a character that is not a word character (so a long run starting
-// with a digit) is taken from where it starts. Not when it is joined by "_"
-// to a word before it ("client_9991636202_<run>://x"): that word's own
-// rule (a Clerk id, a key, a token) needs the run's start too, and once
-// the URL took it, the word was left too short for any rule to catch.
+// with a digit) is taken from where it starts. When it is joined by "_" to
+// a word before it ("client_9991636202_<run>://x"), the URL starts at the
+// start of that whole joined word instead (word characters, [A-Za-z0-9_],
+// walked back from the run, never past the previous URL's end): taking
+// only the run left the word too short for its own rule (a Clerk id, a
+// key, a token) to catch, and taking neither left the URL whole. The
+// joined secret and the URL become one REDACTED_PART.
+//
+// Still linear: each walk back covers characters between the previous
+// "://" (whose ":" and "/" are neither scheme nor word characters) and
+// this one, so no two walks share a character, and the word walk is
+// followed by a match that moves `last` past this "://", so those
+// characters are never read again.
 function redactUrls(text: string): string {
   let out = "";
   let last = 0;
@@ -233,8 +242,11 @@ function redactUrls(text: string): string {
     let run = colon;
     while (run > last && SCHEME_CHAR.test(text[run - 1])) run -= 1;
     let start = -1;
-    if (colon - run >= LONG_SCHEME && text[run - 1] !== "_") {
+    if (colon - run >= LONG_SCHEME) {
       start = run;
+      if (text[run - 1] === "_") {
+        while (start > last && WORD_CHAR.test(text[start - 1])) start -= 1;
+      }
     } else {
       for (let i = run; i < colon; i += 1) {
         if (SCHEME_START.test(text[i]) && (i === 0 || !WORD_CHAR.test(text[i - 1]))) {
